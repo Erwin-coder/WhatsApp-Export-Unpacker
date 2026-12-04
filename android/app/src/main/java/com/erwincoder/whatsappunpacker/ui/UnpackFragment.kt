@@ -1,0 +1,582 @@
+package com.erwincoder.whatsappunpacker.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.MimeTypeMap
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.ArrayAdapter
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.erwincoder.whatsappunpacker.databinding.FragmentUnpackBinding
+import com.erwincoder.whatsappunpacker.library.ExportLibraryManager
+import com.erwincoder.whatsappunpacker.model.AliasStyle
+import com.erwincoder.whatsappunpacker.model.AudioEntry
+import com.erwincoder.whatsappunpacker.model.ChatExport
+import com.erwincoder.whatsappunpacker.model.GeneratedFile
+import com.erwincoder.whatsappunpacker.model.ProcessingOptions
+import com.erwincoder.whatsappunpacker.model.TranscriptionEntry
+import com.erwincoder.whatsappunpacker.processor.ChatParser
+import com.erwincoder.whatsappunpacker.processor.ChatProcessor
+import com.erwincoder.whatsappunpacker.util.SettingsManager
+import com.google.android.material.tabs.TabLayout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.net.URLDecoder
+import java.util.Locale
+import java.util.UUID
+
+class UnpackFragment : Fragment() {
+
+    private var _binding: FragmentUnpackBinding? = null
+    private val binding get() = _binding!!
+
+    private lateinit var settings: SettingsManager
+    private lateinit var libraryManager: ExportLibraryManager
+
+    private val participantsAdapter = ParticipantsAdapter()
+    private lateinit var audioAdapter: AudioAdapter
+    private lateinit var transcriptionsAdapter: TranscriptionsAdapter
+    private lateinit var filesAdapter: FilesAdapter
+
+    private var currentJobRootDir: File? = null
+    private var currentExport: ChatExport? = null
+    private var currentRootForWebView: File? = null
+    private var currentTranscriptions: List<TranscriptionEntry> = emptyList()
+    private var pendingSaveFile: GeneratedFile? = null
+    private var pendingIncomingUri: Uri? = null
+
+    private val openZipLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            handleIncomingZipUri(uri)
+        }
+    }
+
+    private val saveFileLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        val src = pendingSaveFile?.file
+        pendingSaveFile = null
+        if (uri != null && src != null && src.exists()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    requireContext().contentResolver.openOutputStream(uri)?.use { out ->
+                        FileInputStream(src).use { input ->
+                            input.copyTo(out)
+                        }
+                    }
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(requireContext(), "Saved ${src.name}", Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(requireContext(), "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?
+    ): View {
+        _binding = FragmentUnpackBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        settings = SettingsManager(requireContext())
+        libraryManager = ExportLibraryManager(requireContext())
+
+        setupAdapters()
+        setupAliasSpinner()
+        setupWebView()
+        setupListeners()
+
+        pendingIncomingUri?.let { uri ->
+            pendingIncomingUri = null
+            handleIncomingZipUri(uri)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshApiKeyWarning()
+        binding.swSaveLibrary.visibility = if (settings.libraryEnabled) View.VISIBLE else View.GONE
+        if (!settings.libraryEnabled) {
+            binding.swSaveLibrary.isChecked = false
+        }
+    }
+
+    override fun onDestroyView() {
+        audioAdapter.stopPlayback()
+        _binding = null
+        super.onDestroyView()
+    }
+
+    private fun setupAdapters() {
+        audioAdapter = AudioAdapter { text -> copyToClipboard(text, "Transcription copied") }
+        transcriptionsAdapter = TranscriptionsAdapter { text -> copyToClipboard(text, "Transcription copied") }
+        filesAdapter = FilesAdapter(
+            onSaveClick = { fileItem ->
+                pendingSaveFile = fileItem
+                saveFileLauncher.launch(fileItem.name)
+            },
+            onShareClick = { fileItem ->
+                shareGeneratedFile(fileItem)
+            }
+        )
+
+        binding.rvParticipants.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvParticipants.adapter = participantsAdapter
+
+        binding.rvAudio.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvAudio.adapter = audioAdapter
+
+        binding.rvTranscriptions.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvTranscriptions.adapter = transcriptionsAdapter
+
+        binding.rvFiles.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvFiles.adapter = filesAdapter
+    }
+
+    private fun setupAliasSpinner() {
+        val labels = AliasStyle.entries.map { it.label }
+        val adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_item, labels).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        binding.spinnerAliasStyle.adapter = adapter
+    }
+
+    private fun setupWebView() {
+        binding.webviewChat.settings.apply {
+            javaScriptEnabled = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            mediaPlaybackRequiresUserGesture = false
+        }
+        binding.webviewChat.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url ?: return null
+                if (url.host == ASSET_HOST && url.path?.startsWith("/unpacker/") == true) {
+                    val root = currentRootForWebView ?: return null
+                    val relEncoded = url.path!!.removePrefix("/unpacker/")
+                    val relDecoded = URLDecoder.decode(relEncoded, "UTF-8")
+                    val target = File(root, relDecoded).canonicalFile
+                    val canonicalRoot = root.canonicalFile
+                    if (!target.path.startsWith(canonicalRoot.path) || !target.exists() || !target.isFile) {
+                        return null
+                    }
+                    val mime = guessMimeType(target.name)
+                    return try {
+                        WebResourceResponse(mime, "UTF-8", FileInputStream(target))
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                return null
+            }
+        }
+    }
+
+    private fun guessMimeType(filename: String): String {
+        val ext = filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when (ext) {
+            "html", "htm" -> "text/html"
+            "opus", "ogg", "oga" -> "audio/ogg"
+            "m4a" -> "audio/mp4"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "mp4" -> "video/mp4"
+            "webm" -> "video/webm"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+    }
+
+    private fun setupListeners() {
+        val pickAction = View.OnClickListener {
+            openZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+        }
+        binding.uploadZone.setOnClickListener(pickAction)
+        binding.btnPickZip.setOnClickListener(pickAction)
+
+        binding.btnCancelUpload.setOnClickListener {
+            resetToUpload()
+        }
+
+        binding.btnProcessExport.setOnClickListener {
+            startProcessing()
+        }
+
+        binding.btnProcessAnother.setOnClickListener {
+            resetToUpload()
+        }
+
+        binding.resultsTabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab?) {
+                showResultTab(tab?.position ?: 0)
+            }
+            override fun onTabUnselected(tab: TabLayout.Tab?) {}
+            override fun onTabReselected(tab: TabLayout.Tab?) {}
+        })
+
+        binding.etSearchTranscriptions.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                transcriptionsAdapter.filter(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        binding.btnCopyAll.setOnClickListener {
+            if (currentTranscriptions.isEmpty()) return@setOnClickListener
+            val allText = currentTranscriptions.joinToString("\n\n") { t ->
+                "[${t.timestamp}] ${t.sender} (${t.type ?: "audio"}):\n${t.transcription}"
+            }
+            copyToClipboard(allText, "All transcriptions copied")
+        }
+    }
+
+    fun handleIncomingZipUri(uri: Uri) {
+        if (_binding == null) {
+            pendingIncomingUri = uri
+            return
+        }
+
+        val displayName = resolveDisplayName(uri) ?: "whatsapp-export.zip"
+        if (!displayName.lowercase(Locale.ROOT).endsWith(".zip")) {
+            // Still check ZIP magic bytes below if extension isn't explicit
+        }
+
+        binding.tvUploadTitle.text = "Extracting $displayName..."
+        binding.tvUploadSubtitle.text = "Please wait..."
+        binding.btnPickZip.isEnabled = false
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                // Clean up any previous temporary job
+                currentJobRootDir?.deleteRecursively()
+
+                val jobRoot = File(requireContext().cacheDir, "unpack-${UUID.randomUUID()}")
+                val extractedDir = File(jobRoot, "extracted")
+                val inputStream = requireContext().contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Could not open selected file")
+
+                val export = inputStream.use { stream ->
+                    ChatProcessor.extractWhatsappExport(stream, extractedDir, displayName)
+                }
+                val stats = ChatParser.getChatStatistics(export)
+
+                withContext(Dispatchers.Main) {
+                    currentJobRootDir = jobRoot
+                    currentExport = export
+                    showOptionsStage(export, stats)
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    resetUploadCardText()
+                    Toast.makeText(
+                        requireContext(),
+                        "Failed to unpack ZIP: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        if (uri.scheme == "content") {
+            requireContext().contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) {
+                    return cursor.getString(idx)
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    private fun refreshApiKeyWarning() {
+        if (_binding == null) return
+        val hasKey = settings.openAiApiKey.isNotBlank()
+        binding.tvApiKeyWarning.visibility = if (hasKey) View.GONE else View.VISIBLE
+    }
+
+    private fun showOptionsStage(export: ChatExport, stats: com.erwincoder.whatsappunpacker.model.ChatStatistics) {
+        binding.cardUpload.visibility = View.GONE
+        binding.resultsContainer.visibility = View.GONE
+        binding.workflowScroll.visibility = View.VISIBLE
+        binding.cardOptions.visibility = View.VISIBLE
+        binding.cardAnonymize.visibility = View.VISIBLE
+        binding.cardProcessing.visibility = View.GONE
+
+        binding.tvChatName.text = export.chatName
+        binding.tvStatMessages.text = stats.totalMessages.toString()
+        binding.tvStatParticipants.text = stats.participantCount.toString()
+        binding.tvStatVoice.text = stats.voiceMessages.toString()
+        binding.tvStatVideos.text = stats.videos.toString()
+        binding.tvStatImages.text = stats.images.toString()
+
+        if (!stats.firstMessage.isNullOrBlank() && !stats.lastMessage.isNullOrBlank()) {
+            binding.tvDateRange.visibility = View.VISIBLE
+            binding.tvDateRange.text = "${stats.firstMessage} to ${stats.lastMessage}"
+        } else {
+            binding.tvDateRange.visibility = View.GONE
+        }
+
+        val hasKey = settings.openAiApiKey.isNotBlank()
+        binding.swTranscribeVoice.isChecked = hasKey && stats.voiceMessages > 0
+        binding.swTranscribeVideos.isChecked = false
+        binding.swSaveLibrary.isChecked = settings.libraryEnabled
+        refreshApiKeyWarning()
+
+        participantsAdapter.submitData(stats.participants, stats.messageCounts)
+    }
+
+    private fun startProcessing() {
+        val export = currentExport ?: return
+        val jobRoot = currentJobRootDir ?: return
+        val apiKey = settings.openAiApiKey
+
+        val transcribeVoice = binding.swTranscribeVoice.isChecked
+        val transcribeVideos = binding.swTranscribeVideos.isChecked
+        if ((transcribeVoice || transcribeVideos) && apiKey.isBlank()) {
+            Toast.makeText(
+                requireContext(),
+                "Tip: Add an OpenAI API key in Settings to transcribe audio/video.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
+        val selectedStyle = AliasStyle.entries.getOrElse(binding.spinnerAliasStyle.selectedItemPosition) {
+            AliasStyle.HUMAN
+        }
+        val options = ProcessingOptions(
+            transcribeVoice = transcribeVoice,
+            transcribeVideos = transcribeVideos,
+            generatePdf = binding.swPdf.isChecked,
+            generateHtml = binding.swHtml.isChecked,
+            saveToLibrary = settings.libraryEnabled && binding.swSaveLibrary.isChecked,
+            aliasStyle = selectedStyle,
+            participantRules = participantsAdapter.getRules().toMap()
+        )
+
+        binding.cardOptions.visibility = View.GONE
+        binding.cardAnonymize.visibility = View.GONE
+        binding.cardProcessing.visibility = View.VISIBLE
+        binding.progressBar.progress = 5
+        binding.tvProgressStatus.text = "Starting..."
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val outputDir = File(jobRoot, "output")
+                val result = ChatProcessor.processExport(
+                    export = export,
+                    outputDir = outputDir,
+                    options = options,
+                    openAiApiKey = apiKey
+                ) { pct, msg ->
+                    lifecycleScope.launch(Dispatchers.Main) {
+                        if (_binding != null) {
+                            binding.progressBar.progress = pct
+                            binding.tvProgressStatus.text = msg
+                        }
+                    }
+                }
+
+                var savedSlug: String? = null
+                if (options.saveToLibrary) {
+                    val stats = ChatParser.getChatStatistics(result.export)
+                    savedSlug = libraryManager.saveExport(
+                        chatName = result.export.chatName,
+                        jobOutputDir = outputDir,
+                        extractedDir = result.extractedDir,
+                        options = options,
+                        stats = stats
+                    )
+                }
+
+                withContext(Dispatchers.Main) {
+                    if (_binding == null) return@withContext
+                    if (savedSlug != null) {
+                        openLibraryExport(savedSlug, result.export.chatName)
+                    } else {
+                        showResults(
+                            title = result.export.chatName,
+                            rootForWebView = jobRoot,
+                            htmlRelativePath = "output/elements/chat.html",
+                            hasHtml = options.generateHtml,
+                            files = result.files,
+                            audioEntries = result.audioEntries,
+                            extractedDir = result.extractedDir,
+                            transcriptions = result.transcriptionEntries
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (_binding == null) return@withContext
+                    binding.cardProcessing.visibility = View.GONE
+                    binding.cardOptions.visibility = View.VISIBLE
+                    binding.cardAnonymize.visibility = View.VISIBLE
+                    Toast.makeText(requireContext(), "Processing error: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    fun openLibraryExport(slug: String, titleOverride: String? = null) {
+        if (_binding == null) return
+        val exportDir = libraryManager.getExportDir(slug)
+        if (exportDir == null) {
+            Toast.makeText(requireContext(), "Export not found in library", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val files = libraryManager.getGeneratedFiles(slug)
+        val audio = libraryManager.getAudioIndex(slug)
+        val transcriptions = libraryManager.getTranscriptions(slug)
+        val hasHtml = File(exportDir, "elements/chat.html").exists()
+
+        showResults(
+            title = titleOverride ?: slug,
+            rootForWebView = exportDir,
+            htmlRelativePath = "elements/chat.html",
+            hasHtml = hasHtml,
+            files = files,
+            audioEntries = audio,
+            extractedDir = File(exportDir, "extracted"),
+            transcriptions = transcriptions
+        )
+    }
+
+    private fun showResults(
+        title: String,
+        rootForWebView: File,
+        htmlRelativePath: String,
+        hasHtml: Boolean,
+        files: List<GeneratedFile>,
+        audioEntries: List<AudioEntry>,
+        extractedDir: File,
+        transcriptions: List<TranscriptionEntry>
+    ) {
+        audioAdapter.stopPlayback()
+        currentRootForWebView = rootForWebView
+        currentTranscriptions = transcriptions
+
+        binding.workflowScroll.visibility = View.GONE
+        binding.resultsContainer.visibility = View.VISIBLE
+        binding.tvResultsTitle.text = title
+
+        if (hasHtml && File(rootForWebView, htmlRelativePath).exists()) {
+            binding.webviewChat.visibility = View.VISIBLE
+            binding.tvNoHtml.visibility = View.GONE
+            binding.webviewChat.loadUrl("https://$ASSET_HOST/unpacker/$htmlRelativePath")
+        } else {
+            binding.webviewChat.visibility = View.GONE
+            binding.tvNoHtml.visibility = View.VISIBLE
+        }
+
+        val voiceList = audioEntries.filter { it.type == "voice" }
+        audioAdapter.submitList(voiceList, extractedDir)
+        binding.rvAudio.visibility = if (voiceList.isEmpty()) View.GONE else View.VISIBLE
+        binding.tvNoAudio.visibility = if (voiceList.isEmpty()) View.VISIBLE else View.GONE
+
+        binding.etSearchTranscriptions.setText("")
+        transcriptionsAdapter.submitList(transcriptions)
+        binding.rvTranscriptions.visibility = if (transcriptions.isEmpty()) View.GONE else View.VISIBLE
+        binding.tvNoTranscriptions.visibility = if (transcriptions.isEmpty()) View.VISIBLE else View.GONE
+
+        filesAdapter.submitList(files)
+
+        binding.resultsTabs.getTabAt(0)?.select()
+        showResultTab(0)
+    }
+
+    private fun showResultTab(index: Int) {
+        binding.tabHtml.visibility = if (index == 0) View.VISIBLE else View.GONE
+        binding.tabAudio.visibility = if (index == 1) View.VISIBLE else View.GONE
+        binding.tabTranscriptions.visibility = if (index == 2) View.VISIBLE else View.GONE
+        binding.rvFiles.visibility = if (index == 3) View.VISIBLE else View.GONE
+    }
+
+    private fun resetToUpload() {
+        audioAdapter.stopPlayback()
+        currentJobRootDir?.deleteRecursively()
+        currentJobRootDir = null
+        currentExport = null
+        currentRootForWebView = null
+        currentTranscriptions = emptyList()
+
+        binding.resultsContainer.visibility = View.GONE
+        binding.workflowScroll.visibility = View.VISIBLE
+        binding.cardUpload.visibility = View.VISIBLE
+        binding.cardOptions.visibility = View.GONE
+        binding.cardAnonymize.visibility = View.GONE
+        binding.cardProcessing.visibility = View.GONE
+        resetUploadCardText()
+    }
+
+    private fun resetUploadCardText() {
+        binding.tvUploadTitle.text = "Tap to select a WhatsApp export ZIP"
+        binding.tvUploadSubtitle.text = "Or share directly from WhatsApp -> Export Chat"
+        binding.btnPickZip.isEnabled = true
+    }
+
+    private fun shareGeneratedFile(item: GeneratedFile) {
+        try {
+            val uri = FileProvider.getUriForFile(
+                requireContext(),
+                "${requireContext().packageName}.fileprovider",
+                item.file
+            )
+            val mime = guessMimeType(item.name)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Share ${item.name}"))
+        } catch (e: Exception) {
+            Toast.makeText(requireContext(), "Unable to share: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun copyToClipboard(text: String, toastMessage: String) {
+        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Transcription", text))
+        Toast.makeText(requireContext(), toastMessage, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        private const val ASSET_HOST = "appassets.androidplatform.net"
+    }
+}

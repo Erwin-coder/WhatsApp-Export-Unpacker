@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="whatsapp_green">#075E54</color>
+    <color name="whatsapp_green_dark">#054A42</color>
+    <color name="whatsapp_teal">#128C7E</color>
+    <color name="whatsapp_light">#25D366</color>
+    <color name="whatsapp_chat_bg">#E5DDD5</color>
+    <color name="whatsapp_bubble_out">#DCF8C6</color>
+    <color name="surface_bg">#F4F6F5</color>
+    <color name="card_bg">#FFFFFF</color>
+    <color name="text_primary">#1A1A1A</color>
+    <color name="text_secondary">#667781</color>
+    <color name="border_color">#E0E0E0</color>
+    <color name="danger_red">#DC3545</color>
+    <color name="warning_bg">#FEF3C7</color>
+    <color name="warning_text">#92400E</color>
+    <color name="white">#FFFFFF</color>
+</resources>

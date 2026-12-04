@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WhatsApp Unpacker</string>
+    <string name="app_subtitle">Extract, transcribe, and reconstruct your chat exports</string>
+    <string name="disclaimer">Not affiliated with WhatsApp LLC or Meta Platforms, Inc.</string>
+    <string name="nav_unpack">Unpack</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_settings">Settings</string>
+</resources>

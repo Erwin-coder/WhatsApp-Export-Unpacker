@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Chat bubble + archive unpack icon -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,24C36.3,24 22,36.5 22,52c0,6.4 2.4,12.3 6.5,17L24,81l12.9,-3.8C41.8,79.6 47.7,81 54,81c17.7,0 32,-12.5 32,-28S71.7,24 54,24z" />
+    <path
+        android:fillColor="#075E54"
+        android:pathData="M44,40h20v4H44zM44,48h20v4H44zM44,56h14v4H44z" />
+    <path
+        android:fillColor="#25D366"
+        android:pathData="M71,61l-6,6l-6,-6h4v-7h4v7z" />
+</vector>

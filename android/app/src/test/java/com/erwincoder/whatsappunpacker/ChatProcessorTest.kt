@@ -1,0 +1,146 @@
+package com.erwincoder.whatsappunpacker
+
+import com.erwincoder.whatsappunpacker.model.AliasStyle
+import com.erwincoder.whatsappunpacker.model.ParticipantAction
+import com.erwincoder.whatsappunpacker.model.ParticipantRule
+import com.erwincoder.whatsappunpacker.model.ProcessingOptions
+import com.erwincoder.whatsappunpacker.processor.ChatParser
+import com.erwincoder.whatsappunpacker.processor.ChatProcessor
+import com.erwincoder.whatsappunpacker.processor.HtmlGenerator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class ChatProcessorTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun parseAndroidChatExport_handlesMultilineAndAttachments() {
+        val sample = """
+            12/01/2024, 09:15 AM - Alice: Hey there!
+            How is it going?
+            12/01/2024, 09:16 AM - Bob: PTT-20241201-WA0001.opus (file attached)
+            12/01/2024, 09:17 AM - Alice: IMG-20241201-WA0002.jpg (file attached)
+            12/01/2024, 09:18 AM - Bob: VID-20241201-WA0003.mp4 (file attached)
+        """.trimIndent()
+
+        val export = ChatParser.parseChatText(sample)
+        assertEquals(4, export.messages.size)
+        assertEquals(setOf("Alice", "Bob"), export.participants)
+        assertEquals("Hey there!\nHow is it going?", export.messages[0].content)
+        assertTrue(export.messages[1].isAttachment)
+        assertEquals("voice", export.messages[1].attachmentType)
+        assertEquals("image", export.messages[2].attachmentType)
+        assertEquals("video", export.messages[3].attachmentType)
+    }
+
+    @Test
+    fun parseIosChatExport_handlesBracketedTimestampsAndAttachedTag() {
+        val sample = """
+            [12/01/2024, 9:15:02 AM] Alice: Hello from iOS
+            [12/01/2024, 9:16:10 AM] Bob: <attached: 00000001-AUDIO-2024-12-01.opus>
+        """.trimIndent()
+
+        val export = ChatParser.parseChatText(sample)
+        assertEquals(2, export.messages.size)
+        assertEquals("Alice", export.messages[0].sender)
+        assertTrue(export.messages[1].isAttachment)
+        assertEquals("voice", export.messages[1].attachmentType)
+        assertEquals("00000001-AUDIO-2024-12-01.opus", export.messages[1].attachmentName)
+    }
+
+    @Test
+    fun extractAndProcessZip_generatesOutputsAndAnonymizes() {
+        val zipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("_chat.txt"))
+                zos.write(
+                    """
+                    01/05/2025, 14:20 - Alice: Hello Bob!
+                    01/05/2025, 14:21 - Bob: PTT-20250105-WA0001.opus (file attached)
+                    01/05/2025, 14:22 - Alice: IMG-20250105-WA0002.jpg (file attached)
+                    """.trimIndent().toByteArray(Charsets.UTF_8)
+                )
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("PTT-20250105-WA0001.opus"))
+                zos.write(byteArrayOf(0x4F, 0x67, 0x67, 0x53))
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("IMG-20250105-WA0002.jpg"))
+                zos.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+
+        val jobRoot = tempFolder.newFolder("job")
+        val extractedDir = File(jobRoot, "extracted")
+        val export = ChatProcessor.extractWhatsappExport(
+            ByteArrayInputStream(zipBytes),
+            extractedDir,
+            "Family Chat.zip"
+        )
+
+        assertEquals("Family Chat", export.chatName)
+        assertEquals(listOf("PTT-20250105-WA0001.opus"), export.voiceMessages)
+        assertEquals(listOf("IMG-20250105-WA0002.jpg"), export.images)
+
+        val options = ProcessingOptions(
+            transcribeVoice = false,
+            transcribeVideos = false,
+            generatePdf = false, // Android PdfDocument requires runtime graphics
+            generateHtml = true,
+            saveToLibrary = false,
+            aliasStyle = AliasStyle.CODENAME,
+            participantRules = mapOf(
+                "Alice" to ParticipantRule(ParticipantAction.CUSTOM, "Witness A"),
+                "Bob" to ParticipantRule(ParticipantAction.RANDOM, "")
+            )
+        )
+
+        val outputDir = File(jobRoot, "output")
+        val result = ChatProcessor.processExport(export, outputDir, options, "") { _, _ -> }
+
+        assertTrue(result.export.participants.contains("Witness A"))
+        assertFalse(result.export.participants.contains("Alice"))
+        assertFalse(result.export.participants.contains("Bob"))
+
+        val constructed = File(outputDir, "elements/constructed-chat.txt").readText(Charsets.UTF_8)
+        assertTrue(constructed.contains("Witness A: Hello Bob!"))
+
+        val html = File(outputDir, "elements/chat.html").readText(Charsets.UTF_8)
+        assertTrue(html.contains("Family Chat"))
+        assertTrue(html.contains("Witness A"))
+        assertTrue(html.contains("PTT-20250105-WA0001.opus"))
+    }
+
+    @Test(expected = SecurityException::class)
+    fun extractZip_blocksZipSlipTraversal() {
+        val zipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("../../evil.txt"))
+                zos.write("bad".toByteArray())
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+        val extractedDir = tempFolder.newFolder("slip")
+        ChatProcessor.extractWhatsappExport(ByteArrayInputStream(zipBytes), extractedDir, "evil.zip")
+    }
+
+    @Test
+    fun escapeHtml_escapesSpecialCharacters() {
+        assertEquals("&lt;script&gt;&amp;&quot;&#39;", HtmlGenerator.escapeHtml("<script>&\"'"))
+    }
+}
