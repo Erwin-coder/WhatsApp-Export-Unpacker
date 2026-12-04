@@ -1,9 +1,12 @@
 package com.erwincoder.whatsappunpacker
 
 import com.erwincoder.whatsappunpacker.model.AliasStyle
+import com.erwincoder.whatsappunpacker.model.DateFilterConfig
+import com.erwincoder.whatsappunpacker.model.DateFilterMode
 import com.erwincoder.whatsappunpacker.model.ParticipantAction
 import com.erwincoder.whatsappunpacker.model.ParticipantRule
 import com.erwincoder.whatsappunpacker.model.ProcessingOptions
+import com.erwincoder.whatsappunpacker.processor.ChatDateUtils
 import com.erwincoder.whatsappunpacker.processor.ChatParser
 import com.erwincoder.whatsappunpacker.processor.ChatProcessor
 import com.erwincoder.whatsappunpacker.processor.HtmlGenerator
@@ -16,6 +19,8 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.time.LocalDate
+import java.time.LocalTime
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -142,5 +147,67 @@ class ChatProcessorTest {
     @Test
     fun escapeHtml_escapesSpecialCharacters() {
         assertEquals("&lt;script&gt;&amp;&quot;&#39;", HtmlGenerator.escapeHtml("<script>&\"'"))
+    }
+
+    @Test
+    fun dateFilter_rangeAndSpecificDays_filtersMessagesAndMedia() {
+        val lines = (1..10).flatMap { day ->
+            val dd = day.toString().padStart(2, '0')
+            listOf(
+                "$dd/01/2025, 09:00 - Alice: Morning day $day",
+                "$dd/01/2025, 16:30 - Bob: PTT-202501$dd-WA0001.opus (file attached)"
+            )
+        }.joinToString("\n")
+
+        val export = ChatParser.parseChatText(lines)
+        ChatParser.categorizeFiles(
+            export,
+            (1..10).map { "PTT-202501${it.toString().padStart(2, '0')}-WA0001.opus" }
+        )
+
+        val days = ChatDateUtils.getAvailableDays(export)
+        assertEquals(10, days.size)
+        assertEquals(LocalDate.of(2025, 1, 1), days.first().date)
+        assertEquals(LocalDate.of(2025, 1, 10), days.last().date)
+
+        // Third to fifth day (range)
+        val rangeFiltered = ChatDateUtils.filterExportByDate(
+            export,
+            DateFilterConfig(
+                mode = DateFilterMode.RANGE,
+                startDate = LocalDate.of(2025, 1, 3),
+                endDate = LocalDate.of(2025, 1, 5)
+            )
+        )
+        assertEquals(6, rangeFiltered.messages.size)
+        assertEquals(
+            listOf("PTT-20250103-WA0001.opus", "PTT-20250104-WA0001.opus", "PTT-20250105-WA0001.opus"),
+            rangeFiltered.voiceMessages
+        )
+
+        // 4th and 7th day (specific days)
+        val specificFiltered = ChatDateUtils.filterExportByDate(
+            export,
+            DateFilterConfig(
+                mode = DateFilterMode.SPECIFIC_DAYS,
+                selectedDates = setOf(LocalDate.of(2025, 1, 4), LocalDate.of(2025, 1, 7))
+            )
+        )
+        assertEquals(4, specificFiltered.messages.size)
+        assertEquals(listOf("PTT-20250104-WA0001.opus", "PTT-20250107-WA0001.opus"), specificFiltered.voiceMessages)
+
+        // Time-of-day window inside a day
+        val timeWindowFiltered = ChatDateUtils.filterExportByDate(
+            export,
+            DateFilterConfig(
+                mode = DateFilterMode.RANGE,
+                startDate = LocalDate.of(2025, 1, 3),
+                endDate = LocalDate.of(2025, 1, 3),
+                startTime = LocalTime.of(10, 0),
+                endTime = LocalTime.of(18, 0)
+            )
+        )
+        assertEquals(1, timeWindowFiltered.messages.size)
+        assertEquals("PTT-20250103-WA0001.opus", timeWindowFiltered.voiceMessages.single())
     }
 }

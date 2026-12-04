@@ -1,6 +1,8 @@
 package com.erwincoder.whatsappunpacker.model
 
 import java.io.File
+import java.time.LocalDate
+import java.time.LocalTime
 
 data class Message(
     val timestamp: String,
@@ -38,6 +40,27 @@ data class ChatStatistics(
     val messageCounts: Map<String, Int>
 )
 
+enum class DateFilterMode {
+    ALL,
+    RANGE,
+    SPECIFIC_DAYS
+}
+
+data class DateFilterConfig(
+    val mode: DateFilterMode = DateFilterMode.ALL,
+    val startDate: LocalDate? = null,
+    val endDate: LocalDate? = null,
+    val startTime: LocalTime = LocalTime.MIN,
+    val endTime: LocalTime = LocalTime.of(23, 59, 59),
+    val selectedDates: Set<LocalDate> = emptySet()
+)
+
+data class ChatDaySummary(
+    val dayNumber: Int,
+    val date: LocalDate,
+    val messageCount: Int
+)
+
 enum class AliasStyle(val key: String, val label: String) {
     HUMAN("human", "Human Names (Alice, Bob...)"),
     GENERIC("generic", "Generic (Participant A, B...)"),
@@ -61,6 +84,7 @@ data class ProcessingOptions(
     val generatePdf: Boolean = true,
     val generateHtml: Boolean = true,
     val saveToLibrary: Boolean = true,
+    val dateFilter: DateFilterConfig = DateFilterConfig(),
     val aliasStyle: AliasStyle = AliasStyle.HUMAN,
     val participantRules: Map<String, ParticipantRule> = emptyMap()
 )

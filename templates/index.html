@@ -667,6 +667,77 @@
         .btn.copied {
             background: var(--whatsapp-light);
         }
+
+        /* Date / Time Filter */
+        .date-filter-box {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f9f9f9;
+            border-radius: 8px;
+        }
+        .filter-mode-group {
+            display: flex;
+            gap: 16px;
+            flex-wrap: wrap;
+            margin: 10px 0;
+        }
+        .filter-mode-group label {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            cursor: pointer;
+            font-weight: 500;
+        }
+        .filter-range-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 12px;
+            margin-top: 10px;
+        }
+        .filter-field {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .filter-field input {
+            padding: 6px 10px;
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            font-size: 0.9em;
+        }
+        .day-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .day-chip {
+            padding: 6px 12px;
+            border: 1px solid var(--border-color);
+            border-radius: 20px;
+            background: white;
+            cursor: pointer;
+            font-size: 0.85em;
+            user-select: none;
+        }
+        .day-chip.selected {
+            background: var(--whatsapp-green);
+            color: white;
+            border-color: var(--whatsapp-green);
+        }
+        .filter-summary {
+            margin-top: 12px;
+            padding: 10px;
+            border-radius: 6px;
+            background: #eef6f4;
+            color: var(--whatsapp-green);
+            font-size: 0.9em;
+            font-weight: 500;
+        }
+        .filter-summary.empty {
+            background: #fee2e2;
+            color: #991b1b;
+        }
     </style>
 </head>
 <body>
@@ -782,6 +853,39 @@
                             <div class="option-desc">Store this export for future access</div>
                         </div>
                     </div>
+                </div>
+
+                <!-- Date / Time Filter -->
+                <div class="date-filter-box">
+                    <h3 style="margin-bottom: 6px;">Filter by Date / Time</h3>
+                    <div class="text-muted" style="font-size: 0.85em;" id="available-days-hint"></div>
+                    <div class="filter-mode-group">
+                        <label><input type="radio" name="date-filter-mode" value="all" checked> All Dates</label>
+                        <label><input type="radio" name="date-filter-mode" value="range"> Date Range</label>
+                        <label><input type="radio" name="date-filter-mode" value="specific_days"> Specific Days</label>
+                    </div>
+                    <div id="filter-range-panel" class="hidden">
+                        <div class="filter-range-grid">
+                            <div class="filter-field">
+                                <strong>From:</strong>
+                                <input type="date" id="filter-start-date">
+                                <input type="time" id="filter-start-time" value="00:00">
+                            </div>
+                            <div class="filter-field">
+                                <strong>To:</strong>
+                                <input type="date" id="filter-end-date">
+                                <input type="time" id="filter-end-time" value="23:59">
+                            </div>
+                        </div>
+                    </div>
+                    <div id="filter-days-panel" class="hidden">
+                        <div style="display: flex; gap: 8px; margin-top: 6px;">
+                            <button type="button" class="btn btn-sm btn-secondary" id="days-select-all">Select All</button>
+                            <button type="button" class="btn btn-sm btn-secondary" id="days-clear">Clear</button>
+                        </div>
+                        <div class="day-chips" id="day-chips-container"></div>
+                    </div>
+                    <div class="filter-summary" id="filter-summary">All messages included.</div>
                 </div>
             </div>
         </div>
@@ -1299,6 +1403,9 @@
                 // Populate participants table
                 populateParticipantsTable();
 
+                // Setup date/time filter controls
+                setupDateFilterUI(data.available_days || [], data.total_messages);
+
                 // Show options sections
                 uploadSection.classList.add('hidden');
                 optionsSection.classList.remove('hidden');
@@ -1307,6 +1414,137 @@
             } catch (error) {
                 showError(error.message);
                 resetUploadZone();
+            }
+        }
+
+        let availableDaysList = [];
+        let totalMessagesCount = 0;
+        let selectedDaysSet = new Set();
+
+        function setupDateFilterUI(days, totalMessages) {
+            availableDaysList = days || [];
+            totalMessagesCount = totalMessages || 0;
+            selectedDaysSet = new Set(availableDaysList.map(d => d.date));
+
+            const hintEl = document.getElementById('available-days-hint');
+            const startDateInput = document.getElementById('filter-start-date');
+            const endDateInput = document.getElementById('filter-end-date');
+            const startTimeInput = document.getElementById('filter-start-time');
+            const endTimeInput = document.getElementById('filter-end-time');
+            const chipsContainer = document.getElementById('day-chips-container');
+
+            document.querySelector('input[name="date-filter-mode"][value="all"]').checked = true;
+            document.getElementById('filter-range-panel').classList.add('hidden');
+            document.getElementById('filter-days-panel').classList.add('hidden');
+
+            if (availableDaysList.length > 0) {
+                const firstDate = availableDaysList[0].date;
+                const lastDate = availableDaysList[availableDaysList.length - 1].date;
+                hintEl.textContent = `Chat spans ${availableDaysList.length} day(s): ${firstDate} to ${lastDate}`;
+                startDateInput.min = firstDate;
+                startDateInput.max = lastDate;
+                startDateInput.value = firstDate;
+                endDateInput.min = firstDate;
+                endDateInput.max = lastDate;
+                endDateInput.value = lastDate;
+            } else {
+                hintEl.textContent = 'No parseable message dates found.';
+                startDateInput.value = '';
+                endDateInput.value = '';
+            }
+            startTimeInput.value = '00:00';
+            endTimeInput.value = '23:59';
+
+            chipsContainer.innerHTML = '';
+            availableDaysList.forEach(day => {
+                const chip = document.createElement('div');
+                chip.className = 'day-chip selected';
+                chip.dataset.date = day.date;
+                chip.textContent = `Day ${day.day_number} (${day.date}) • ${day.message_count}`;
+                chip.addEventListener('click', () => {
+                    if (selectedDaysSet.has(day.date)) {
+                        selectedDaysSet.delete(day.date);
+                        chip.classList.remove('selected');
+                    } else {
+                        selectedDaysSet.add(day.date);
+                        chip.classList.add('selected');
+                    }
+                    updateFilterPreview();
+                });
+                chipsContainer.appendChild(chip);
+            });
+
+            updateFilterPreview();
+        }
+
+        document.querySelectorAll('input[name="date-filter-mode"]').forEach(radio => {
+            radio.addEventListener('change', () => {
+                const mode = document.querySelector('input[name="date-filter-mode"]:checked').value;
+                document.getElementById('filter-range-panel').classList.toggle('hidden', mode !== 'range');
+                document.getElementById('filter-days-panel').classList.toggle('hidden', mode !== 'specific_days');
+                updateFilterPreview();
+            });
+        });
+
+        ['filter-start-date', 'filter-end-date', 'filter-start-time', 'filter-end-time'].forEach(id => {
+            document.getElementById(id).addEventListener('change', updateFilterPreview);
+        });
+
+        document.getElementById('days-select-all').addEventListener('click', () => {
+            selectedDaysSet = new Set(availableDaysList.map(d => d.date));
+            document.querySelectorAll('#day-chips-container .day-chip').forEach(c => c.classList.add('selected'));
+            updateFilterPreview();
+        });
+
+        document.getElementById('days-clear').addEventListener('click', () => {
+            selectedDaysSet.clear();
+            document.querySelectorAll('#day-chips-container .day-chip').forEach(c => c.classList.remove('selected'));
+            updateFilterPreview();
+        });
+
+        function gatherDateFilter() {
+            const modeRadio = document.querySelector('input[name="date-filter-mode"]:checked');
+            const mode = modeRadio ? modeRadio.value : 'all';
+            return {
+                mode: mode,
+                start_date: document.getElementById('filter-start-date').value || null,
+                end_date: document.getElementById('filter-end-date').value || null,
+                start_time: document.getElementById('filter-start-time').value || '00:00',
+                end_time: document.getElementById('filter-end-time').value || '23:59',
+                selected_dates: Array.from(selectedDaysSet)
+            };
+        }
+
+        async function updateFilterPreview() {
+            const summaryEl = document.getElementById('filter-summary');
+            const processBtn = document.getElementById('process-btn');
+            const filter = gatherDateFilter();
+
+            if (filter.mode === 'all') {
+                summaryEl.classList.remove('empty');
+                summaryEl.textContent = `All ${totalMessagesCount} messages across ${availableDaysList.length} day(s) will be exported.`;
+                processBtn.disabled = totalMessagesCount === 0;
+                return;
+            }
+
+            try {
+                const resp = await fetch('/preview-filter', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ job_id: currentJobId, date_filter: filter })
+                });
+                const preview = await resp.json();
+                if (preview.total_messages === 0) {
+                    summaryEl.classList.add('empty');
+                    summaryEl.textContent = `0 of ${totalMessagesCount} messages match the current filter.`;
+                    processBtn.disabled = true;
+                } else {
+                    summaryEl.classList.remove('empty');
+                    summaryEl.textContent = `Selected: ${preview.total_messages} of ${totalMessagesCount} messages (${preview.voice_messages} voice, ${preview.images} images, ${preview.videos} videos)`;
+                    processBtn.disabled = false;
+                }
+            } catch (e) {
+                console.error('Preview filter failed:', e);
             }
         }
 
@@ -1369,6 +1607,7 @@
                 generate_pdf: document.getElementById('opt-pdf').checked,
                 generate_html: document.getElementById('opt-html').checked,
                 save_to_library: document.getElementById('opt-save-library').checked,
+                date_filter: gatherDateFilter(),
                 anonymization: gatherAnonymizationSettings()
             };
 

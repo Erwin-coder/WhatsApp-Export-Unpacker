@@ -18,6 +18,7 @@ from processor import (
     ALIAS_POOLS,
     apply_anonymization,
     extract_whatsapp_export,
+    filter_export_by_date,
     generate_audio_index,
     generate_constructed_chat,
     generate_html_chat,
@@ -26,6 +27,7 @@ from processor import (
     generate_random_alias,
     generate_transcriptions_json,
     generate_typst_file,
+    get_available_days,
     get_chat_statistics,
     transcribe_all_videos,
     transcribe_all_voice_messages,
@@ -104,12 +106,31 @@ def upload():
             'images': stats['images'],
             'first_message': stats['first_message'],
             'last_message': stats['last_message'],
+            'available_days': get_available_days(export),
         })
 
     except Exception as e:
         # Clean up on error
         shutil.rmtree(job_dir, ignore_errors=True)
         return jsonify({'error': str(e)}), 500
+
+
+@app.route('/preview-filter', methods=['POST'])
+def preview_filter():
+    """Preview counts for a date/time filter configuration."""
+    data = request.get_json() or {}
+    job_id = data.get('job_id')
+    if not job_id or job_id not in processing_jobs:
+        return jsonify({'error': 'Invalid job ID'}), 400
+
+    filtered = filter_export_by_date(processing_jobs[job_id]['export'], data.get('date_filter'))
+    stats = get_chat_statistics(filtered)
+    return jsonify({
+        'total_messages': stats['total_messages'],
+        'voice_messages': stats['voice_messages'],
+        'images': stats['images'],
+        'videos': stats['videos'],
+    })
 
 
 @app.route('/process', methods=['POST'])
@@ -122,7 +143,9 @@ def process():
         return jsonify({'error': 'Invalid job ID'}), 400
 
     job = processing_jobs[job_id]
-    export = job['export']
+    export = filter_export_by_date(job['export'], data.get('date_filter'))
+    if not export.messages:
+        return jsonify({'error': 'No messages match the selected date/time filter.'}), 400
     output_dir = job['output_dir']
 
     # Get options
@@ -242,7 +265,7 @@ def process():
         # Save to library if requested
         library_slug = None
         if save_to_library and export_library.is_enabled():
-            stats = job.get('stats', {})
+            stats = get_chat_statistics(export)
             options_used = {
                 'transcribe_voice': transcribe_voice,
                 'transcribe_videos': transcribe_videos,

@@ -86,13 +86,18 @@ object ChatProcessor {
         openAiApiKey: String,
         onProgress: (percent: Int, message: String) -> Unit
     ): ProcessingResult {
-        onProgress(10, "Preparing export...")
+        onProgress(10, "Filtering messages & preparing export...")
+
+        val workingExport = ChatDateUtils.filterExportByDate(export, options.dateFilter)
+        if (workingExport.messages.isEmpty()) {
+            throw IllegalArgumentException("No messages match the selected date/time filter.")
+        }
 
         // Apply anonymization
         if (options.participantRules.isNotEmpty()) {
             val mapping = mutableMapOf<String, String>()
             val usedAliases = mutableSetOf<String>()
-            for (participant in export.participants.toList()) {
+            for (participant in workingExport.participants.toList()) {
                 val rule = options.participantRules[participant]
                 when (rule?.action ?: ParticipantAction.KEEP) {
                     ParticipantAction.KEEP -> mapping[participant] = participant
@@ -107,7 +112,7 @@ object ChatProcessor {
                     }
                 }
             }
-            ChatParser.applyAnonymization(export, mapping)
+            ChatParser.applyAnonymization(workingExport, mapping)
         }
 
         val elementsDir = File(outputDir, "elements").apply { mkdirs() }
@@ -117,14 +122,14 @@ object ChatProcessor {
         // Transcribe voice & videos if enabled
         if ((options.transcribeVoice || options.transcribeVideos) && openAiApiKey.isNotBlank()) {
             val transcriber = WhisperTranscriber(openAiApiKey)
-            if (options.transcribeVoice && export.voiceMessages.isNotEmpty()) {
-                transcriber.transcribeAllVoiceMessages(export) { current, total, filename ->
+            if (options.transcribeVoice && workingExport.voiceMessages.isNotEmpty()) {
+                transcriber.transcribeAllVoiceMessages(workingExport) { current, total, filename ->
                     val pct = 15 + ((current.toFloat() / total) * 35).toInt()
                     onProgress(pct, "Transcribing voice $current/$total: $filename")
                 }
             }
-            if (options.transcribeVideos && export.videos.isNotEmpty()) {
-                transcriber.transcribeAllVideos(export) { current, total, filename ->
+            if (options.transcribeVideos && workingExport.videos.isNotEmpty()) {
+                transcriber.transcribeAllVideos(workingExport) { current, total, filename ->
                     val pct = 50 + ((current.toFloat() / total) * 20).toInt()
                     onProgress(pct, "Transcribing video $current/$total: $filename")
                 }
@@ -134,26 +139,26 @@ object ChatProcessor {
         onProgress(75, "Generating analysis files...")
 
         val participantsFile = File(analysisDir, "participants.json")
-        generateParticipantsJson(export, participantsFile)
+        generateParticipantsJson(workingExport, participantsFile)
         generatedFiles.add(GeneratedFile("participants.json", "analysis/participants.json", "json", participantsFile))
 
         val audioIndexFile = File(analysisDir, "audio-index.json")
-        val audioEntries = generateAudioIndex(export, audioIndexFile)
+        val audioEntries = generateAudioIndex(workingExport, audioIndexFile)
         generatedFiles.add(GeneratedFile("audio-index.json", "analysis/audio-index.json", "json", audioIndexFile))
 
         val transcriptionsFile = File(analysisDir, "transcriptions.json")
-        val transcriptionEntries = generateTranscriptionsJson(export, transcriptionsFile)
+        val transcriptionEntries = generateTranscriptionsJson(workingExport, transcriptionsFile)
         generatedFiles.add(GeneratedFile("transcriptions.json", "analysis/transcriptions.json", "json", transcriptionsFile))
 
         onProgress(82, "Generating constructed chat...")
         val constructedFile = File(elementsDir, "constructed-chat.txt")
-        generateConstructedChat(export, constructedFile)
+        generateConstructedChat(workingExport, constructedFile)
         generatedFiles.add(GeneratedFile("constructed-chat.txt", "elements/constructed-chat.txt", "text", constructedFile))
 
         if (options.generatePdf) {
             onProgress(88, "Generating PDF document...")
             val pdfFile = File(elementsDir, "chat.pdf")
-            if (PdfGenerator.generatePdf(export, pdfFile)) {
+            if (PdfGenerator.generatePdf(workingExport, pdfFile)) {
                 generatedFiles.add(GeneratedFile("chat.pdf", "elements/chat.pdf", "pdf", pdfFile))
             }
         }
@@ -161,15 +166,15 @@ object ChatProcessor {
         if (options.generateHtml) {
             onProgress(94, "Generating HTML viewer...")
             val htmlFile = File(elementsDir, "chat.html")
-            HtmlGenerator.generateHtmlChat(export, htmlFile, "../../extracted")
+            HtmlGenerator.generateHtmlChat(workingExport, htmlFile, "../../extracted")
             generatedFiles.add(GeneratedFile("chat.html", "elements/chat.html", "html", htmlFile, isPreview = true))
         }
 
         onProgress(100, "Complete!")
         return ProcessingResult(
-            export = export,
+            export = workingExport,
             outputDir = outputDir,
-            extractedDir = export.extractedDir ?: File(outputDir.parentFile, "extracted"),
+            extractedDir = workingExport.extractedDir ?: File(outputDir.parentFile, "extracted"),
             files = generatedFiles,
             audioEntries = audioEntries,
             transcriptionEntries = transcriptionEntries

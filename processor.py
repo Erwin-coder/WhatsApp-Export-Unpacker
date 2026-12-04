@@ -5,6 +5,7 @@ Core processing logic for extracting, transcribing, and reconstructing WhatsApp 
 This module provides the backend for the web UI.
 """
 
+import copy
 import json
 import os
 import random
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import zipfile
 from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -357,6 +359,157 @@ def get_chat_statistics(export: ChatExport) -> dict:
         )
 
     return stats
+
+
+_TS_PARTS_RE = re.compile(
+    r"^(\d{1,4})([./-])(\d{1,2})\2(\d{1,4}),\s*(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([APap][Mm]))?$"
+)
+
+
+def detect_date_order(timestamps: list[str]) -> str:
+    """Detect whether chat timestamps use DMY, MDY, or YMD."""
+    pairs = []
+    for ts in timestamps:
+        m = _TS_PARTS_RE.match(ts.strip())
+        if not m:
+            continue
+        p1 = int(m.group(1))
+        sep = m.group(2)
+        p2 = int(m.group(3))
+        if sep == "-" and len(m.group(1)) == 4:
+            return "YMD"
+        if p1 > 31:
+            return "YMD"
+        if p1 > 12:
+            return "DMY"
+        if p2 > 12:
+            return "MDY"
+        pairs.append((p1, p2))
+
+    p1_changes = sum(1 for i in range(1, len(pairs)) if pairs[i][0] != pairs[i - 1][0])
+    p2_changes = sum(1 for i in range(1, len(pairs)) if pairs[i][1] != pairs[i - 1][1])
+    return "MDY" if p2_changes > p1_changes else "DMY"
+
+
+def parse_whatsapp_timestamp(timestamp: str, order: str = "DMY") -> datetime | None:
+    """Parse a WhatsApp message timestamp string into a datetime object."""
+    m = _TS_PARTS_RE.match(timestamp.strip())
+    if not m:
+        return None
+    p1 = int(m.group(1))
+    p2 = int(m.group(3))
+    p3 = int(m.group(4))
+    hour = int(m.group(5))
+    minute = int(m.group(6))
+    second = int(m.group(7)) if m.group(7) else 0
+    ampm = (m.group(8) or "").upper()
+
+    if ampm == "PM" and hour < 12:
+        hour += 12
+    elif ampm == "AM" and hour == 12:
+        hour = 0
+
+    if order == "YMD":
+        year, month, day = p1, p2, p3
+    elif order == "MDY":
+        year, month, day = p3, p1, p2
+    else:
+        year, month, day = p3, p2, p1
+
+    if year < 100:
+        year += 2000
+
+    try:
+        return datetime(year, month, day, hour, minute, second)
+    except ValueError:
+        return None
+
+
+def get_available_days(export: ChatExport) -> list[dict]:
+    """Return sorted list of unique days present in the export with message counts."""
+    order = detect_date_order([m.timestamp for m in export.messages])
+    counts: dict[date, int] = {}
+    for msg in export.messages:
+        dt = parse_whatsapp_timestamp(msg.timestamp, order)
+        if dt is None:
+            continue
+        d = dt.date()
+        counts[d] = counts.get(d, 0) + 1
+
+    return [
+        {
+            "day_number": idx + 1,
+            "date": d.isoformat(),
+            "message_count": counts[d],
+        }
+        for idx, d in enumerate(sorted(counts.keys()))
+    ]
+
+
+def filter_export_by_date(export: ChatExport, date_filter: dict | None) -> ChatExport:
+    """Return a filtered copy of ChatExport matching the date/time filter configuration."""
+    if not date_filter or date_filter.get("mode", "all") == "all":
+        return copy.deepcopy(export)
+
+    mode = date_filter.get("mode", "all")
+    order = detect_date_order([m.timestamp for m in export.messages])
+
+    start_dt = None
+    end_dt = None
+    selected_dates: set[date] = set()
+
+    if mode == "range":
+        s_date_str = date_filter.get("start_date")
+        e_date_str = date_filter.get("end_date")
+        s_time_str = date_filter.get("start_time") or "00:00"
+        e_time_str = date_filter.get("end_time") or "23:59"
+        if s_date_str:
+            s_time_parts = [int(x) for x in s_time_str.split(":")]
+            start_dt = datetime.combine(
+                date.fromisoformat(s_date_str),
+                time(s_time_parts[0], s_time_parts[1], 0),
+            )
+        if e_date_str:
+            e_time_parts = [int(x) for x in e_time_str.split(":")]
+            end_dt = datetime.combine(
+                date.fromisoformat(e_date_str),
+                time(e_time_parts[0], e_time_parts[1], 59),
+            )
+    elif mode == "specific_days":
+        for d_str in date_filter.get("selected_dates", []):
+            try:
+                selected_dates.add(date.fromisoformat(d_str))
+            except ValueError:
+                pass
+
+    filtered_messages: list[Message] = []
+    for msg in export.messages:
+        dt = parse_whatsapp_timestamp(msg.timestamp, order)
+        if dt is None:
+            continue
+        if mode == "range":
+            if start_dt and dt < start_dt:
+                continue
+            if end_dt and dt > end_dt:
+                continue
+        elif mode == "specific_days":
+            if dt.date() not in selected_dates:
+                continue
+        filtered_messages.append(copy.copy(msg))
+
+    referenced = {m.attachment_name for m in filtered_messages if m.attachment_name}
+    filtered_participants = {m.sender for m in filtered_messages}
+
+    return ChatExport(
+        messages=filtered_messages,
+        participants=filtered_participants,
+        voice_messages=[f for f in export.voice_messages if f in referenced],
+        images=[f for f in export.images if f in referenced],
+        videos=[f for f in export.videos if f in referenced],
+        other_files=[f for f in export.other_files if f in referenced],
+        extracted_dir=export.extracted_dir,
+        chat_name=export.chat_name,
+    )
 
 
 def generate_participants_json(export: ChatExport, output_path: Path) -> None:

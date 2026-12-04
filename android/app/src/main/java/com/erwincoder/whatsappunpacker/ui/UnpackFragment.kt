@@ -1,5 +1,7 @@
 package com.erwincoder.whatsappunpacker.ui
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -20,21 +22,28 @@ import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.erwincoder.whatsappunpacker.R
 import com.erwincoder.whatsappunpacker.databinding.FragmentUnpackBinding
 import com.erwincoder.whatsappunpacker.library.ExportLibraryManager
 import com.erwincoder.whatsappunpacker.model.AliasStyle
 import com.erwincoder.whatsappunpacker.model.AudioEntry
+import com.erwincoder.whatsappunpacker.model.ChatDaySummary
 import com.erwincoder.whatsappunpacker.model.ChatExport
+import com.erwincoder.whatsappunpacker.model.DateFilterConfig
+import com.erwincoder.whatsappunpacker.model.DateFilterMode
 import com.erwincoder.whatsappunpacker.model.GeneratedFile
 import com.erwincoder.whatsappunpacker.model.ProcessingOptions
 import com.erwincoder.whatsappunpacker.model.TranscriptionEntry
+import com.erwincoder.whatsappunpacker.processor.ChatDateUtils
 import com.erwincoder.whatsappunpacker.processor.ChatParser
 import com.erwincoder.whatsappunpacker.processor.ChatProcessor
 import com.erwincoder.whatsappunpacker.util.SettingsManager
+import com.google.android.material.chip.Chip
 import com.google.android.material.tabs.TabLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,6 +51,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.net.URLDecoder
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 
@@ -64,6 +77,16 @@ class UnpackFragment : Fragment() {
     private var currentTranscriptions: List<TranscriptionEntry> = emptyList()
     private var pendingSaveFile: GeneratedFile? = null
     private var pendingIncomingUri: Uri? = null
+
+    private var availableDays: List<ChatDaySummary> = emptyList()
+    private var filterMode: DateFilterMode = DateFilterMode.ALL
+    private var filterStartDate: LocalDate? = null
+    private var filterEndDate: LocalDate? = null
+    private var filterStartTime: LocalTime = LocalTime.MIN
+    private var filterEndTime: LocalTime = LocalTime.of(23, 59)
+    private val selectedSpecificDates = linkedSetOf<LocalDate>()
+    private val dateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
+    private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 
     private val openZipLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -262,6 +285,47 @@ class UnpackFragment : Fragment() {
             }
             copyToClipboard(allText, "All transcriptions copied")
         }
+
+        binding.rgDateFilterMode.setOnCheckedChangeListener { _, checkedId ->
+            filterMode = when (checkedId) {
+                R.id.rb_filter_range -> DateFilterMode.RANGE
+                R.id.rb_filter_days -> DateFilterMode.SPECIFIC_DAYS
+                else -> DateFilterMode.ALL
+            }
+            binding.layoutDateRangePanel.visibility =
+                if (filterMode == DateFilterMode.RANGE) View.VISIBLE else View.GONE
+            binding.layoutSpecificDaysPanel.visibility =
+                if (filterMode == DateFilterMode.SPECIFIC_DAYS) View.VISIBLE else View.GONE
+            updateDateFilterPreview()
+        }
+
+        binding.btnStartDate.setOnClickListener {
+            pickDate(isStart = true)
+        }
+
+        binding.btnEndDate.setOnClickListener {
+            pickDate(isStart = false)
+        }
+
+        binding.btnStartTime.setOnClickListener {
+            pickTime(isStart = true)
+        }
+
+        binding.btnEndTime.setOnClickListener {
+            pickTime(isStart = false)
+        }
+
+        binding.btnDaysSelectAll.setOnClickListener {
+            for (i in 0 until binding.chipGroupDays.childCount) {
+                (binding.chipGroupDays.getChildAt(i) as? Chip)?.isChecked = true
+            }
+        }
+
+        binding.btnDaysClear.setOnClickListener {
+            for (i in 0 until binding.chipGroupDays.childCount) {
+                (binding.chipGroupDays.getChildAt(i) as? Chip)?.isChecked = false
+            }
+        }
     }
 
     fun handleIncomingZipUri(uri: Uri) {
@@ -335,6 +399,7 @@ class UnpackFragment : Fragment() {
         binding.resultsContainer.visibility = View.GONE
         binding.workflowScroll.visibility = View.VISIBLE
         binding.cardOptions.visibility = View.VISIBLE
+        binding.cardDateFilter.visibility = View.VISIBLE
         binding.cardAnonymize.visibility = View.VISIBLE
         binding.cardProcessing.visibility = View.GONE
 
@@ -358,7 +423,156 @@ class UnpackFragment : Fragment() {
         binding.swSaveLibrary.isChecked = settings.libraryEnabled
         refreshApiKeyWarning()
 
+        setupDateFilterForExport(export)
         participantsAdapter.submitData(stats.participants, stats.messageCounts)
+    }
+
+    private fun setupDateFilterForExport(export: ChatExport) {
+        availableDays = ChatDateUtils.getAvailableDays(export)
+        filterMode = DateFilterMode.ALL
+        filterStartTime = LocalTime.MIN
+        filterEndTime = LocalTime.of(23, 59)
+        selectedSpecificDates.clear()
+
+        if (availableDays.isNotEmpty()) {
+            filterStartDate = availableDays.first().date
+            filterEndDate = availableDays.last().date
+            binding.tvAvailableDaysHint.text =
+                "Chat spans ${availableDays.size} day(s): ${filterStartDate!!.format(dateFormatter)} to ${filterEndDate!!.format(dateFormatter)}"
+            binding.btnStartDate.text = filterStartDate!!.format(dateFormatter)
+            binding.btnEndDate.text = filterEndDate!!.format(dateFormatter)
+        } else {
+            filterStartDate = null
+            filterEndDate = null
+            binding.tvAvailableDaysHint.text = "No parseable message dates found"
+            binding.btnStartDate.text = "Start Date"
+            binding.btnEndDate.text = "End Date"
+        }
+        binding.btnStartTime.text = filterStartTime.format(timeFormatter)
+        binding.btnEndTime.text = filterEndTime.format(timeFormatter)
+
+        binding.rgDateFilterMode.check(R.id.rb_filter_all)
+        binding.layoutDateRangePanel.visibility = View.GONE
+        binding.layoutSpecificDaysPanel.visibility = View.GONE
+
+        binding.chipGroupDays.removeAllViews()
+        for (day in availableDays) {
+            val chip = Chip(requireContext()).apply {
+                text = "Day ${day.dayNumber} (${day.date.format(dateFormatter)}) • ${day.messageCount}"
+                isCheckable = true
+                isChecked = true
+                setOnCheckedChangeListener { _, isChecked ->
+                    if (isChecked) {
+                        selectedSpecificDates.add(day.date)
+                    } else {
+                        selectedSpecificDates.remove(day.date)
+                    }
+                    if (filterMode == DateFilterMode.SPECIFIC_DAYS) {
+                        updateDateFilterPreview()
+                    }
+                }
+            }
+            selectedSpecificDates.add(day.date)
+            binding.chipGroupDays.addView(chip)
+        }
+
+        updateDateFilterPreview()
+    }
+
+    private fun pickDate(isStart: Boolean) {
+        val current = (if (isStart) filterStartDate else filterEndDate)
+            ?: availableDays.firstOrNull()?.date
+            ?: LocalDate.now()
+
+        val dialog = DatePickerDialog(
+            requireContext(),
+            { _, year, month, dayOfMonth ->
+                val chosen = LocalDate.of(year, month + 1, dayOfMonth)
+                if (isStart) {
+                    filterStartDate = chosen
+                    binding.btnStartDate.text = chosen.format(dateFormatter)
+                    if (filterEndDate != null && chosen.isAfter(filterEndDate)) {
+                        filterEndDate = chosen
+                        binding.btnEndDate.text = chosen.format(dateFormatter)
+                    }
+                } else {
+                    filterEndDate = chosen
+                    binding.btnEndDate.text = chosen.format(dateFormatter)
+                    if (filterStartDate != null && chosen.isBefore(filterStartDate)) {
+                        filterStartDate = chosen
+                        binding.btnStartDate.text = chosen.format(dateFormatter)
+                    }
+                }
+                updateDateFilterPreview()
+            },
+            current.year,
+            current.monthValue - 1,
+            current.dayOfMonth
+        )
+
+        if (availableDays.isNotEmpty()) {
+            val zone = ZoneId.systemDefault()
+            val minMillis = availableDays.first().date.atStartOfDay(zone).toInstant().toEpochMilli()
+            val maxMillis = availableDays.last().date.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
+            dialog.datePicker.minDate = minMillis
+            dialog.datePicker.maxDate = maxMillis
+        }
+        dialog.show()
+    }
+
+    private fun pickTime(isStart: Boolean) {
+        val current = if (isStart) filterStartTime else filterEndTime
+        TimePickerDialog(
+            requireContext(),
+            { _, hourOfDay, minute ->
+                val chosen = LocalTime.of(hourOfDay, minute)
+                if (isStart) {
+                    filterStartTime = chosen
+                    binding.btnStartTime.text = chosen.format(timeFormatter)
+                } else {
+                    filterEndTime = chosen
+                    binding.btnEndTime.text = chosen.format(timeFormatter)
+                }
+                updateDateFilterPreview()
+            },
+            current.hour,
+            current.minute,
+            true
+        ).show()
+    }
+
+    private fun currentDateFilterConfig(): DateFilterConfig {
+        return DateFilterConfig(
+            mode = filterMode,
+            startDate = filterStartDate,
+            endDate = filterEndDate,
+            startTime = filterStartTime,
+            endTime = LocalTime.of(filterEndTime.hour, filterEndTime.minute, 59),
+            selectedDates = selectedSpecificDates.toSet()
+        )
+    }
+
+    private fun updateDateFilterPreview() {
+        val export = currentExport ?: return
+        val cfg = currentDateFilterConfig()
+        val filtered = ChatDateUtils.filterExportByDate(export, cfg)
+        val total = export.messages.size
+        val matched = filtered.messages.size
+
+        if (filterMode == DateFilterMode.ALL) {
+            binding.tvFilterSummary.setTextColor(ContextCompat.getColor(requireContext(), R.color.whatsapp_green))
+            binding.tvFilterSummary.text = "All $total messages across ${availableDays.size} day(s) will be exported."
+            binding.btnProcessExport.isEnabled = total > 0
+        } else if (matched == 0) {
+            binding.tvFilterSummary.setTextColor(ContextCompat.getColor(requireContext(), R.color.danger_red))
+            binding.tvFilterSummary.text = "0 of $total messages match the current filter. Adjust dates or days."
+            binding.btnProcessExport.isEnabled = false
+        } else {
+            binding.tvFilterSummary.setTextColor(ContextCompat.getColor(requireContext(), R.color.whatsapp_green))
+            binding.tvFilterSummary.text =
+                "Selected: $matched of $total messages (${filtered.voiceMessages.size} voice, ${filtered.images.size} images, ${filtered.videos.size} videos)"
+            binding.btnProcessExport.isEnabled = true
+        }
     }
 
     private fun startProcessing() {
@@ -385,11 +599,13 @@ class UnpackFragment : Fragment() {
             generatePdf = binding.swPdf.isChecked,
             generateHtml = binding.swHtml.isChecked,
             saveToLibrary = settings.libraryEnabled && binding.swSaveLibrary.isChecked,
+            dateFilter = currentDateFilterConfig(),
             aliasStyle = selectedStyle,
             participantRules = participantsAdapter.getRules().toMap()
         )
 
         binding.cardOptions.visibility = View.GONE
+        binding.cardDateFilter.visibility = View.GONE
         binding.cardAnonymize.visibility = View.GONE
         binding.cardProcessing.visibility = View.VISIBLE
         binding.progressBar.progress = 5
@@ -446,6 +662,7 @@ class UnpackFragment : Fragment() {
                     if (_binding == null) return@withContext
                     binding.cardProcessing.visibility = View.GONE
                     binding.cardOptions.visibility = View.VISIBLE
+                    binding.cardDateFilter.visibility = View.VISIBLE
                     binding.cardAnonymize.visibility = View.VISIBLE
                     Toast.makeText(requireContext(), "Processing error: ${e.message}", Toast.LENGTH_LONG).show()
                 }
@@ -540,6 +757,7 @@ class UnpackFragment : Fragment() {
         binding.workflowScroll.visibility = View.VISIBLE
         binding.cardUpload.visibility = View.VISIBLE
         binding.cardOptions.visibility = View.GONE
+        binding.cardDateFilter.visibility = View.GONE
         binding.cardAnonymize.visibility = View.GONE
         binding.cardProcessing.visibility = View.GONE
         resetUploadCardText()
