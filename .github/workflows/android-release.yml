@@ -1,0 +1,59 @@
+name: Build and Release Android APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests & build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk WhatsApp-Export-Unpacker.apk
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WhatsApp-Export-Unpacker-apk
+          path: android/WhatsApp-Export-Unpacker.apk
+
+      - name: Create GitHub Release with APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" android/WhatsApp-Export-Unpacker.apk --clobber
+          else
+            gh release create "$TAG_NAME" android/WhatsApp-Export-Unpacker.apk \
+              --target "$GITHUB_SHA" \
+              --title "$TAG_NAME - Android APK" \
+              --notes "Android APK release of WhatsApp Export Unpacker (minSdk 26, Android 8.0+)."
+          fi
