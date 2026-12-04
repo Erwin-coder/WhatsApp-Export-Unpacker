@@ -738,6 +738,63 @@
             background: #fee2e2;
             color: #991b1b;
         }
+
+        /* Participant Stats Breakdown */
+        .stats-breakdown-overview {
+            padding: 12px 15px;
+            background: #eef6f4;
+            color: var(--whatsapp-green);
+            border-radius: 8px;
+            font-weight: 600;
+            margin-bottom: 14px;
+        }
+        .stats-breakdown-list {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .participant-stat-card {
+            background: #f9f9f9;
+            border-radius: 8px;
+            padding: 14px;
+        }
+        .participant-stat-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .participant-stat-rank {
+            display: inline-block;
+            background: #e8f5f3;
+            color: var(--whatsapp-green);
+            font-weight: 600;
+            font-size: 0.8em;
+            padding: 2px 8px;
+            border-radius: 12px;
+            margin-right: 8px;
+        }
+        .participant-stat-pct {
+            font-weight: 700;
+            font-size: 1.1em;
+            color: var(--whatsapp-green);
+        }
+        .stat-bar-track {
+            height: 8px;
+            background: #e5e5e5;
+            border-radius: 4px;
+            overflow: hidden;
+            margin-bottom: 6px;
+        }
+        .stat-bar-fill {
+            height: 100%;
+            background: var(--whatsapp-light);
+            border-radius: 4px;
+        }
+        .participant-stat-sub {
+            font-size: 0.85em;
+            color: var(--text-secondary);
+        }
     </style>
 </head>
 <body>
@@ -950,6 +1007,7 @@
                 <!-- Tab Navigation -->
                 <div class="tab-nav">
                     <button class="tab-btn active" data-tab="html">HTML Viewer</button>
+                    <button class="tab-btn" data-tab="stats">Stats</button>
                     <button class="tab-btn" data-tab="audio">Audio Messages</button>
                     <button class="tab-btn" data-tab="transcriptions">Transcriptions</button>
                     <button class="tab-btn" data-tab="files">Files</button>
@@ -963,6 +1021,16 @@
                     <div id="no-html-message" class="empty-state hidden">
                         <div class="empty-state-icon">&#128196;</div>
                         <p>HTML viewer was not generated for this export.</p>
+                    </div>
+                </div>
+
+                <!-- Participant Stats Tab -->
+                <div class="tab-content" id="tab-stats">
+                    <div id="stats-breakdown-overview" class="stats-breakdown-overview"></div>
+                    <div id="stats-breakdown-list" class="stats-breakdown-list">
+                        <div class="empty-state">
+                            <p>No participant statistics available.</p>
+                        </div>
                     </div>
                 </div>
 
@@ -1006,6 +1074,11 @@
         let currentLibrarySlug = null;
         let participants = [];
         let messageCounts = {};
+        let messagePercentages = {};
+        let baseParticipants = [];
+        let baseMessageCounts = {};
+        let baseMessagePercentages = {};
+        let currentParticipantStats = [];
         let currentAudioFiles = [];
         let currentTranscriptions = [];
         let libraryEnabled = true;
@@ -1163,6 +1236,7 @@
 
                 currentLibrarySlug = slug;
                 currentJobId = null;
+                currentParticipantStats = data.participant_stats || [];
 
                 // Update results title
                 document.getElementById('results-title').textContent = data.export.chat_name || 'Export Viewer';
@@ -1383,8 +1457,12 @@
 
                 currentJobId = data.job_id;
                 currentLibrarySlug = null;
-                participants = data.participants;
-                messageCounts = data.message_counts;
+                baseParticipants = data.participants || [];
+                baseMessageCounts = data.message_counts || {};
+                baseMessagePercentages = data.message_percentages || {};
+                participants = [...baseParticipants];
+                messageCounts = {...baseMessageCounts};
+                messagePercentages = {...baseMessagePercentages};
 
                 // Update stats
                 document.getElementById('chat-name').textContent = data.chat_name;
@@ -1401,7 +1479,7 @@
                 }
 
                 // Populate participants table
-                populateParticipantsTable();
+                populateParticipantsTable(false);
 
                 // Setup date/time filter controls
                 setupDateFilterUI(data.available_days || [], data.total_messages);
@@ -1521,6 +1599,10 @@
             const filter = gatherDateFilter();
 
             if (filter.mode === 'all') {
+                participants = [...baseParticipants];
+                messageCounts = {...baseMessageCounts};
+                messagePercentages = {...baseMessagePercentages};
+                populateParticipantsTable(true);
                 summaryEl.classList.remove('empty');
                 summaryEl.textContent = `All ${totalMessagesCount} messages across ${availableDaysList.length} day(s) will be exported.`;
                 processBtn.disabled = totalMessagesCount === 0;
@@ -1534,6 +1616,11 @@
                     body: JSON.stringify({ job_id: currentJobId, date_filter: filter })
                 });
                 const preview = await resp.json();
+                participants = preview.participants || [];
+                messageCounts = preview.message_counts || {};
+                messagePercentages = preview.message_percentages || {};
+                populateParticipantsTable(true);
+
                 if (preview.total_messages === 0) {
                     summaryEl.classList.add('empty');
                     summaryEl.textContent = `0 of ${totalMessagesCount} messages match the current filter.`;
@@ -1548,34 +1635,42 @@
             }
         }
 
-        function populateParticipantsTable() {
+        function populateParticipantsTable(preserveRules = false) {
+            const existingRules = preserveRules ? gatherAnonymizationSettings().participants : {};
             const tbody = document.getElementById('participants-tbody');
             tbody.innerHTML = '';
 
+            const sortedParticipants = [...participants].sort(
+                (a, b) => (messageCounts[b] || 0) - (messageCounts[a] || 0)
+            );
+            participants = sortedParticipants;
+
             participants.forEach((participant, index) => {
                 const count = messageCounts[participant] || 0;
+                const pct = Number(messagePercentages[participant] ?? 0).toFixed(1);
+                const prev = existingRules[participant] || { action: 'keep', custom: '' };
                 const row = document.createElement('tr');
                 row.innerHTML = `
                     <td><strong>${escapeHtml(participant)}</strong></td>
-                    <td>${count}</td>
+                    <td>${count} <span class="text-muted">(${pct}%)</span></td>
                     <td>
                         <div class="radio-group">
                             <label>
-                                <input type="radio" name="action-${index}" value="keep" checked>
+                                <input type="radio" name="action-${index}" value="keep" ${prev.action === 'keep' ? 'checked' : ''}>
                                 Keep
                             </label>
                             <label>
-                                <input type="radio" name="action-${index}" value="random">
+                                <input type="radio" name="action-${index}" value="random" ${prev.action === 'random' ? 'checked' : ''}>
                                 Random
                             </label>
                             <label>
-                                <input type="radio" name="action-${index}" value="custom">
+                                <input type="radio" name="action-${index}" value="custom" ${prev.action === 'custom' ? 'checked' : ''}>
                                 Custom
                             </label>
                         </div>
                     </td>
                     <td>
-                        <input type="text" class="custom-input" id="custom-${index}" placeholder="Enter name" disabled>
+                        <input type="text" class="custom-input" id="custom-${index}" placeholder="Enter name" value="${escapeHtml(prev.custom || '')}" ${prev.action === 'custom' ? '' : 'disabled'}>
                     </td>
                 `;
                 tbody.appendChild(row);
@@ -1639,6 +1734,7 @@
                 if (data.library_slug) {
                     currentLibrarySlug = data.library_slug;
                 }
+                currentParticipantStats = data.participant_stats || [];
 
                 // Load audio and transcription data from processing job
                 await loadProcessedAudioAndTranscriptions();
@@ -1703,6 +1799,46 @@
             document.getElementById('progress-text').textContent = text;
         }
 
+        function renderParticipantStats() {
+            const overviewEl = document.getElementById('stats-breakdown-overview');
+            const listEl = document.getElementById('stats-breakdown-list');
+            const stats = [...currentParticipantStats].sort((a, b) => b.message_count - a.message_count);
+            const totalMsgs = stats.reduce((sum, item) => sum + (item.message_count || 0), 0);
+
+            if (stats.length === 0) {
+                overviewEl.textContent = 'No participant statistics available.';
+                listEl.innerHTML = '<div class="empty-state"><p>No participant statistics available.</p></div>';
+                return;
+            }
+
+            overviewEl.textContent = `${totalMsgs} total messages across ${stats.length} participant(s)`;
+            listEl.innerHTML = '';
+
+            stats.forEach((item, idx) => {
+                const pct = Number(item.percentage ?? 0);
+                const pctFormatted = pct.toFixed(1);
+                const voiceText = item.voice_count > 0 ? ` • ${item.voice_count} voice` : '';
+                const card = document.createElement('div');
+                card.className = 'participant-stat-card';
+                card.innerHTML = `
+                    <div class="participant-stat-top">
+                        <div>
+                            <span class="participant-stat-rank">#${idx + 1}</span>
+                            <strong>${escapeHtml(item.name)}</strong>
+                        </div>
+                        <span class="participant-stat-pct">${pctFormatted}%</span>
+                    </div>
+                    <div class="stat-bar-track">
+                        <div class="stat-bar-fill" style="width: ${Math.min(100, Math.max(0, pct))}%"></div>
+                    </div>
+                    <div class="participant-stat-sub">
+                        ${item.message_count} of ${totalMsgs} messages${voiceText}
+                    </div>
+                `;
+                listEl.appendChild(card);
+            });
+        }
+
         function showResults(files, isLibrary = false, librarySlug = null) {
             const filesList = document.getElementById('files-list');
             filesList.innerHTML = '';
@@ -1751,7 +1887,8 @@
                 noHtmlMessage.classList.remove('hidden');
             }
 
-            // Render audio and transcription lists
+            // Render stats, audio, and transcription lists
+            renderParticipantStats();
             renderAudioList(librarySlug);
             renderTranscriptionList();
 

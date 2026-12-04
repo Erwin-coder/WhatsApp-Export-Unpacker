@@ -170,6 +170,7 @@ object ChatProcessor {
             generatedFiles.add(GeneratedFile("chat.html", "elements/chat.html", "html", htmlFile, isPreview = true))
         }
 
+        val stats = ChatParser.getChatStatistics(workingExport)
         onProgress(100, "Complete!")
         return ProcessingResult(
             export = workingExport,
@@ -177,7 +178,8 @@ object ChatProcessor {
             extractedDir = workingExport.extractedDir ?: File(outputDir.parentFile, "extracted"),
             files = generatedFiles,
             audioEntries = audioEntries,
-            transcriptionEntries = transcriptionEntries
+            transcriptionEntries = transcriptionEntries,
+            participantStats = stats.participantStats
         )
     }
 
@@ -186,11 +188,20 @@ object ChatProcessor {
         val root = JSONObject().apply {
             put("participants", JSONArray(stats.participants))
             put("message_counts", JSONObject(stats.messageCounts))
+            put("message_percentages", JSONObject(stats.messagePercentages))
             val voiceCounts = JSONObject()
-            for (p in export.participants) {
-                voiceCounts.put(p, export.messages.count { it.sender == p && it.attachmentType == "voice" })
+            val statsArr = JSONArray()
+            for (pStat in stats.participantStats) {
+                voiceCounts.put(pStat.name, pStat.voiceCount)
+                statsArr.put(JSONObject().apply {
+                    put("name", pStat.name)
+                    put("message_count", pStat.messageCount)
+                    put("percentage", pStat.percentage)
+                    put("voice_count", pStat.voiceCount)
+                })
             }
             put("voice_message_counts", voiceCounts)
+            put("participant_stats", statsArr)
             put("total_messages", stats.totalMessages)
             put("date_range", JSONObject().apply {
                 put("first", stats.firstMessage ?: JSONObject.NULL)

@@ -210,4 +210,33 @@ class ChatProcessorTest {
         assertEquals(1, timeWindowFiltered.messages.size)
         assertEquals("PTT-20250103-WA0001.opus", timeWindowFiltered.voiceMessages.single())
     }
+
+    @Test
+    fun participantStats_calculatesCountsPercentagesAndJson() {
+        val sample = """
+            01/05/2025, 10:00 - Alice: One
+            01/05/2025, 10:01 - Alice: Two
+            01/05/2025, 10:02 - Alice: Three
+            01/05/2025, 10:03 - Bob: PTT-20250105-WA0001.opus (file attached)
+        """.trimIndent()
+
+        val export = ChatParser.parseChatText(sample)
+        val stats = ChatParser.getChatStatistics(export)
+
+        assertEquals(4, stats.totalMessages)
+        assertEquals(3, stats.messageCounts["Alice"])
+        assertEquals(1, stats.messageCounts["Bob"])
+        assertEquals(75.0, stats.messagePercentages["Alice"] ?: 0.0, 0.01)
+        assertEquals(25.0, stats.messagePercentages["Bob"] ?: 0.0, 0.01)
+        assertEquals("Alice", stats.participantStats[0].name)
+        assertEquals(75.0, stats.participantStats[0].percentage, 0.01)
+        assertEquals(1, stats.participantStats[1].voiceCount)
+
+        val jsonFile = File(tempFolder.newFolder("stats"), "participants.json")
+        ChatProcessor.generateParticipantsJson(export, jsonFile)
+        val jsonText = jsonFile.readText(Charsets.UTF_8)
+        assertTrue(jsonText.contains("message_percentages"))
+        assertTrue(jsonText.contains("participant_stats"))
+        assertTrue(jsonText.contains("75"))
+    }
 }

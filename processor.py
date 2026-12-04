@@ -336,8 +336,9 @@ def extract_whatsapp_export(zip_path: Path, output_dir: Path | None = None) -> C
 
 def get_chat_statistics(export: ChatExport) -> dict:
     """Calculate statistics about the chat export."""
+    total = len(export.messages)
     stats = {
-        "total_messages": len(export.messages),
+        "total_messages": total,
         "participants": sorted(list(export.participants)),
         "participant_count": len(export.participants),
         "voice_messages": len(export.voice_messages),
@@ -347,17 +348,30 @@ def get_chat_statistics(export: ChatExport) -> dict:
         "first_message": None,
         "last_message": None,
         "message_counts": {},
+        "message_percentages": {},
+        "participant_stats": [],
     }
 
     if export.messages:
         stats["first_message"] = export.messages[0].timestamp
         stats["last_message"] = export.messages[-1].timestamp
 
-    for participant in export.participants:
-        stats["message_counts"][participant] = sum(
-            1 for m in export.messages if m.sender == participant
+    for participant in stats["participants"]:
+        count = sum(1 for m in export.messages if m.sender == participant)
+        voice_count = sum(
+            1 for m in export.messages if m.sender == participant and m.attachment_type == "voice"
         )
+        pct = round((count * 100.0) / total, 2) if total > 0 else 0.0
+        stats["message_counts"][participant] = count
+        stats["message_percentages"][participant] = pct
+        stats["participant_stats"].append({
+            "name": participant,
+            "message_count": count,
+            "percentage": pct,
+            "voice_count": voice_count,
+        })
 
+    stats["participant_stats"].sort(key=lambda x: x["message_count"], reverse=True)
     return stats
 
 
@@ -518,7 +532,9 @@ def generate_participants_json(export: ChatExport, output_path: Path) -> None:
     participants_data = {
         "participants": stats["participants"],
         "message_counts": stats["message_counts"],
+        "message_percentages": stats["message_percentages"],
         "voice_message_counts": {},
+        "participant_stats": stats["participant_stats"],
         "total_messages": stats["total_messages"],
         "date_range": {
             "first": stats["first_message"],
@@ -532,11 +548,8 @@ def generate_participants_json(export: ChatExport, output_path: Path) -> None:
         },
     }
 
-    for participant in export.participants:
-        participants_data["voice_message_counts"][participant] = sum(
-            1 for m in export.messages
-            if m.sender == participant and m.attachment_type == "voice"
-        )
+    for entry in stats["participant_stats"]:
+        participants_data["voice_message_counts"][entry["name"]] = entry["voice_count"]
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:

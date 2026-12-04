@@ -5,6 +5,7 @@ import com.erwincoder.whatsappunpacker.model.AudioEntry
 import com.erwincoder.whatsappunpacker.model.ChatStatistics
 import com.erwincoder.whatsappunpacker.model.GeneratedFile
 import com.erwincoder.whatsappunpacker.model.LibraryEntry
+import com.erwincoder.whatsappunpacker.model.ParticipantStat
 import com.erwincoder.whatsappunpacker.model.ProcessingOptions
 import com.erwincoder.whatsappunpacker.model.TranscriptionEntry
 import org.json.JSONArray
@@ -242,6 +243,43 @@ class ExportLibraryManager(context: Context) {
                     transcription = obj.optString("transcription"),
                     type = if (obj.isNull("type")) null else obj.optString("type")
                 )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun getParticipantStats(slug: String): List<ParticipantStat> {
+        val dir = getExportDir(slug) ?: return emptyList()
+        val file = File(dir, "analysis/participants.json")
+        if (!file.exists()) return emptyList()
+        return try {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val arr = root.optJSONArray("participant_stats")
+            if (arr != null && arr.length() > 0) {
+                (0 until arr.length()).mapNotNull { i ->
+                    val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                    ParticipantStat(
+                        name = obj.optString("name"),
+                        messageCount = obj.optInt("message_count", 0),
+                        percentage = obj.optDouble("percentage", 0.0),
+                        voiceCount = obj.optInt("voice_count", 0)
+                    )
+                }.sortedByDescending { it.messageCount }
+            } else {
+                val countsObj = root.optJSONObject("message_counts") ?: return emptyList()
+                val voiceObj = root.optJSONObject("voice_message_counts")
+                val total = root.optInt("total_messages", 0).coerceAtLeast(0)
+                val list = mutableListOf<ParticipantStat>()
+                val keys = countsObj.keys()
+                while (keys.hasNext()) {
+                    val name = keys.next()
+                    val cnt = countsObj.optInt(name, 0)
+                    val pct = if (total > 0) kotlin.math.round((cnt * 10000.0) / total) / 100.0 else 0.0
+                    val voiceCnt = voiceObj?.optInt(name, 0) ?: 0
+                    list.add(ParticipantStat(name, cnt, pct, voiceCnt))
+                }
+                list.sortedByDescending { it.messageCount }
             }
         } catch (_: Exception) {
             emptyList()

@@ -27,6 +27,13 @@ data class ChatExport(
     var chatName: String = "WhatsApp Chat"
 )
 
+data class ParticipantStat(
+    val name: String,
+    val messageCount: Int,
+    val percentage: Double,
+    val voiceCount: Int = 0
+)
+
 data class ChatStatistics(
     val totalMessages: Int,
     val participants: List<String>,
@@ -37,7 +44,9 @@ data class ChatStatistics(
     val otherFiles: Int,
     val firstMessage: String?,
     val lastMessage: String?,
-    val messageCounts: Map<String, Int>
+    val messageCounts: Map<String, Int>,
+    val messagePercentages: Map<String, Double> = emptyMap(),
+    val participantStats: List<ParticipantStat> = emptyList()
 )
 
 enum class DateFilterMode {
@@ -128,5 +137,6 @@ data class ProcessingResult(
     val files: List<GeneratedFile>,
     val audioEntries: List<AudioEntry>,
     val transcriptionEntries: List<TranscriptionEntry>,
+    val participantStats: List<ParticipantStat> = emptyList(),
     val librarySlug: String? = null
 )

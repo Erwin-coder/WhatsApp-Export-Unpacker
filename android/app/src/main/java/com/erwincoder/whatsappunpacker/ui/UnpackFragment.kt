@@ -37,6 +37,7 @@ import com.erwincoder.whatsappunpacker.model.ChatExport
 import com.erwincoder.whatsappunpacker.model.DateFilterConfig
 import com.erwincoder.whatsappunpacker.model.DateFilterMode
 import com.erwincoder.whatsappunpacker.model.GeneratedFile
+import com.erwincoder.whatsappunpacker.model.ParticipantStat
 import com.erwincoder.whatsappunpacker.model.ProcessingOptions
 import com.erwincoder.whatsappunpacker.model.TranscriptionEntry
 import com.erwincoder.whatsappunpacker.processor.ChatDateUtils
@@ -67,6 +68,7 @@ class UnpackFragment : Fragment() {
     private lateinit var libraryManager: ExportLibraryManager
 
     private val participantsAdapter = ParticipantsAdapter()
+    private val participantStatsAdapter = ParticipantStatsAdapter()
     private lateinit var audioAdapter: AudioAdapter
     private lateinit var transcriptionsAdapter: TranscriptionsAdapter
     private lateinit var filesAdapter: FilesAdapter
@@ -172,6 +174,9 @@ class UnpackFragment : Fragment() {
 
         binding.rvParticipants.layoutManager = LinearLayoutManager(requireContext())
         binding.rvParticipants.adapter = participantsAdapter
+
+        binding.rvParticipantStats.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvParticipantStats.adapter = participantStatsAdapter
 
         binding.rvAudio.layoutManager = LinearLayoutManager(requireContext())
         binding.rvAudio.adapter = audioAdapter
@@ -559,6 +564,14 @@ class UnpackFragment : Fragment() {
         val total = export.messages.size
         val matched = filtered.messages.size
 
+        val filteredStats = ChatParser.getChatStatistics(filtered)
+        participantsAdapter.submitData(
+            filteredStats.participants,
+            filteredStats.messageCounts,
+            filteredStats.totalMessages,
+            preserveRules = true
+        )
+
         if (filterMode == DateFilterMode.ALL) {
             binding.tvFilterSummary.setTextColor(ContextCompat.getColor(requireContext(), R.color.whatsapp_green))
             binding.tvFilterSummary.text = "All $total messages across ${availableDays.size} day(s) will be exported."
@@ -653,7 +666,8 @@ class UnpackFragment : Fragment() {
                             files = result.files,
                             audioEntries = result.audioEntries,
                             extractedDir = result.extractedDir,
-                            transcriptions = result.transcriptionEntries
+                            transcriptions = result.transcriptionEntries,
+                            participantStats = result.participantStats
                         )
                     }
                 }
@@ -681,6 +695,7 @@ class UnpackFragment : Fragment() {
         val files = libraryManager.getGeneratedFiles(slug)
         val audio = libraryManager.getAudioIndex(slug)
         val transcriptions = libraryManager.getTranscriptions(slug)
+        val participantStats = libraryManager.getParticipantStats(slug)
         val hasHtml = File(exportDir, "elements/chat.html").exists()
 
         showResults(
@@ -691,7 +706,8 @@ class UnpackFragment : Fragment() {
             files = files,
             audioEntries = audio,
             extractedDir = File(exportDir, "extracted"),
-            transcriptions = transcriptions
+            transcriptions = transcriptions,
+            participantStats = participantStats
         )
     }
 
@@ -703,7 +719,8 @@ class UnpackFragment : Fragment() {
         files: List<GeneratedFile>,
         audioEntries: List<AudioEntry>,
         extractedDir: File,
-        transcriptions: List<TranscriptionEntry>
+        transcriptions: List<TranscriptionEntry>,
+        participantStats: List<ParticipantStat>
     ) {
         audioAdapter.stopPlayback()
         currentRootForWebView = rootForWebView
@@ -721,6 +738,10 @@ class UnpackFragment : Fragment() {
             binding.webviewChat.visibility = View.GONE
             binding.tvNoHtml.visibility = View.VISIBLE
         }
+
+        val totalMsgs = participantStats.sumOf { it.messageCount }
+        binding.tvStatsOverview.text = "$totalMsgs total messages across ${participantStats.size} participant(s)"
+        participantStatsAdapter.submitList(participantStats)
 
         val voiceList = audioEntries.filter { it.type == "voice" }
         audioAdapter.submitList(voiceList, extractedDir)
@@ -740,9 +761,10 @@ class UnpackFragment : Fragment() {
 
     private fun showResultTab(index: Int) {
         binding.tabHtml.visibility = if (index == 0) View.VISIBLE else View.GONE
-        binding.tabAudio.visibility = if (index == 1) View.VISIBLE else View.GONE
-        binding.tabTranscriptions.visibility = if (index == 2) View.VISIBLE else View.GONE
-        binding.rvFiles.visibility = if (index == 3) View.VISIBLE else View.GONE
+        binding.tabStats.visibility = if (index == 1) View.VISIBLE else View.GONE
+        binding.tabAudio.visibility = if (index == 2) View.VISIBLE else View.GONE
+        binding.tabTranscriptions.visibility = if (index == 3) View.VISIBLE else View.GONE
+        binding.rvFiles.visibility = if (index == 4) View.VISIBLE else View.GONE
     }
 
     private fun resetToUpload() {

@@ -721,6 +721,11 @@
             <com.google.android.material.tabs.TabItem
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:text="Stats" />
+
+            <com.google.android.material.tabs.TabItem
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:text="Audio" />
 
             <com.google.android.material.tabs.TabItem
@@ -760,6 +765,33 @@
                     android:textColor="@color/text_secondary"
                     android:visibility="gone" />
             </FrameLayout>
+
+            <!-- Tab 1: Participant Message Stats -->
+            <LinearLayout
+                android:id="@+id/tab_stats"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:padding="12dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tv_stats_overview"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="10dp"
+                    android:background="@color/white"
+                    android:padding="12dp"
+                    android:textColor="@color/whatsapp_green"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rv_participant_stats"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1" />
+            </LinearLayout>
 
             <!-- Tab 1: Audio Messages -->
             <FrameLayout

@@ -100,6 +100,8 @@ def upload():
             'chat_name': export.chat_name,
             'participants': stats['participants'],
             'message_counts': stats['message_counts'],
+            'message_percentages': stats['message_percentages'],
+            'participant_stats': stats['participant_stats'],
             'total_messages': stats['total_messages'],
             'voice_messages': stats['voice_messages'],
             'videos': stats['videos'],
@@ -130,6 +132,9 @@ def preview_filter():
         'voice_messages': stats['voice_messages'],
         'images': stats['images'],
         'videos': stats['videos'],
+        'participants': stats['participants'],
+        'message_counts': stats['message_counts'],
+        'message_percentages': stats['message_percentages'],
     })
 
 
@@ -263,9 +268,9 @@ def process():
             })
 
         # Save to library if requested
+        stats = get_chat_statistics(export)
         library_slug = None
         if save_to_library and export_library.is_enabled():
-            stats = get_chat_statistics(export)
             options_used = {
                 'transcribe_voice': transcribe_voice,
                 'transcribe_videos': transcribe_videos,
@@ -284,6 +289,8 @@ def process():
             'success': True,
             'files': generated_files,
             'library_slug': library_slug,
+            'participant_stats': stats['participant_stats'],
+            'total_messages': stats['total_messages'],
         })
 
     except Exception as e:
@@ -454,12 +461,37 @@ def api_library_open(slug):
                     'type': 'json',
                 })
 
+    import json as _json
+    participant_stats = []
+    participants_json_path = analysis_dir / "participants.json"
+    if participants_json_path.exists():
+        try:
+            pdata = _json.loads(participants_json_path.read_text(encoding='utf-8'))
+            if pdata.get('participant_stats'):
+                participant_stats = pdata['participant_stats']
+            else:
+                counts = pdata.get('message_counts', {})
+                voice_counts = pdata.get('voice_message_counts', {})
+                total = pdata.get('total_messages', 0) or sum(counts.values())
+                for name, cnt in counts.items():
+                    pct = round((cnt * 100.0) / total, 2) if total > 0 else 0.0
+                    participant_stats.append({
+                        'name': name,
+                        'message_count': cnt,
+                        'percentage': pct,
+                        'voice_count': voice_counts.get(name, 0),
+                    })
+                participant_stats.sort(key=lambda x: x['message_count'], reverse=True)
+        except Exception:
+            pass
+
     return jsonify({
         'success': True,
         'slug': slug,
         'export': export,
         'files': files,
         'has_html': has_html,
+        'participant_stats': participant_stats,
     })
 
 

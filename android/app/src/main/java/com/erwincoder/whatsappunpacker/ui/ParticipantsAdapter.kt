@@ -9,19 +9,29 @@ import com.erwincoder.whatsappunpacker.R
 import com.erwincoder.whatsappunpacker.databinding.ItemParticipantBinding
 import com.erwincoder.whatsappunpacker.model.ParticipantAction
 import com.erwincoder.whatsappunpacker.model.ParticipantRule
+import java.util.Locale
 
 class ParticipantsAdapter : RecyclerView.Adapter<ParticipantsAdapter.VH>() {
 
     private val participants = mutableListOf<String>()
     private var messageCounts: Map<String, Int> = emptyMap()
+    private var totalMessages: Int = 0
     private val rules = linkedMapOf<String, ParticipantRule>()
 
-    fun submitData(list: List<String>, counts: Map<String, Int>) {
+    fun submitData(
+        list: List<String>,
+        counts: Map<String, Int>,
+        total: Int = counts.values.sum(),
+        preserveRules: Boolean = false
+    ) {
         participants.clear()
-        participants.addAll(list)
+        participants.addAll(list.sortedByDescending { counts[it] ?: 0 })
         messageCounts = counts
-        rules.clear()
-        list.forEach { rules[it] = ParticipantRule() }
+        totalMessages = total
+        if (!preserveRules) {
+            rules.clear()
+        }
+        list.forEach { rules.getOrPut(it) { ParticipantRule() } }
         notifyDataSetChanged()
     }
 
@@ -35,8 +45,9 @@ class ParticipantsAdapter : RecyclerView.Adapter<ParticipantsAdapter.VH>() {
     override fun onBindViewHolder(holder: VH, position: Int) {
         val name = participants[position]
         val count = messageCounts[name] ?: 0
+        val pct = if (totalMessages > 0) (count * 100.0) / totalMessages else 0.0
         val rule = rules.getOrPut(name) { ParticipantRule() }
-        holder.bind(name, count, rule)
+        holder.bind(name, count, pct, rule)
     }
 
     override fun getItemCount(): Int = participants.size
@@ -44,9 +55,9 @@ class ParticipantsAdapter : RecyclerView.Adapter<ParticipantsAdapter.VH>() {
     class VH(private val binding: ItemParticipantBinding) : RecyclerView.ViewHolder(binding.root) {
         private var watcher: TextWatcher? = null
 
-        fun bind(name: String, count: Int, rule: ParticipantRule) {
+        fun bind(name: String, count: Int, percentage: Double, rule: ParticipantRule) {
             binding.tvParticipantName.text = name
-            binding.tvParticipantCount.text = "$count msgs"
+            binding.tvParticipantCount.text = String.format(Locale.US, "%d msgs (%.1f%%)", count, percentage)
 
             binding.rgAction.setOnCheckedChangeListener(null)
             when (rule.action) {
