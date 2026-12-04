@@ -22,6 +22,7 @@ from processor import (
     generate_audio_index,
     generate_constructed_chat,
     generate_html_chat,
+    generate_messages_csv,
     generate_participants_json,
     generate_pdf,
     generate_random_alias,
@@ -238,6 +239,14 @@ def process():
             'type': 'text'
         })
 
+        # Generate CSV timeline
+        generate_messages_csv(export, elements_dir / "messages.csv")
+        generated_files.append({
+            'name': 'messages.csv',
+            'path': 'elements/messages.csv',
+            'type': 'csv'
+        })
+
         # Generate PDF
         if generate_pdf_output:
             typst_path = elements_dir / "chat.typ"
@@ -291,6 +300,11 @@ def process():
             'library_slug': library_slug,
             'participant_stats': stats['participant_stats'],
             'total_messages': stats['total_messages'],
+            'total_words': stats['total_words'],
+            'total_links': stats['total_links'],
+            'activity_timeline': stats['activity_timeline'],
+            'top_words': stats['top_words'],
+            'top_emojis': stats['top_emojis'],
         })
 
     except Exception as e:
@@ -463,10 +477,22 @@ def api_library_open(slug):
 
     import json as _json
     participant_stats = []
+    analytics_extra = {
+        'total_words': 0,
+        'total_links': 0,
+        'activity_timeline': {},
+        'top_words': [],
+        'top_emojis': [],
+    }
     participants_json_path = analysis_dir / "participants.json"
     if participants_json_path.exists():
         try:
             pdata = _json.loads(participants_json_path.read_text(encoding='utf-8'))
+            analytics_extra['total_words'] = pdata.get('total_words', 0)
+            analytics_extra['total_links'] = pdata.get('total_links', 0)
+            analytics_extra['activity_timeline'] = pdata.get('activity_timeline', {})
+            analytics_extra['top_words'] = pdata.get('top_words', [])
+            analytics_extra['top_emojis'] = pdata.get('top_emojis', [])
             if pdata.get('participant_stats'):
                 participant_stats = pdata['participant_stats']
             else:
@@ -492,6 +518,11 @@ def api_library_open(slug):
         'files': files,
         'has_html': has_html,
         'participant_stats': participant_stats,
+        'total_words': analytics_extra['total_words'],
+        'total_links': analytics_extra['total_links'],
+        'activity_timeline': analytics_extra['activity_timeline'],
+        'top_words': analytics_extra['top_words'],
+        'top_emojis': analytics_extra['top_emojis'],
     })
 
 

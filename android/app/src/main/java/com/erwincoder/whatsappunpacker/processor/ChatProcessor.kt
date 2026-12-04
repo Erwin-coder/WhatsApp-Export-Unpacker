@@ -150,10 +150,14 @@ object ChatProcessor {
         val transcriptionEntries = generateTranscriptionsJson(workingExport, transcriptionsFile)
         generatedFiles.add(GeneratedFile("transcriptions.json", "analysis/transcriptions.json", "json", transcriptionsFile))
 
-        onProgress(82, "Generating constructed chat...")
+        onProgress(82, "Generating constructed chat & CSV...")
         val constructedFile = File(elementsDir, "constructed-chat.txt")
         generateConstructedChat(workingExport, constructedFile)
         generatedFiles.add(GeneratedFile("constructed-chat.txt", "elements/constructed-chat.txt", "text", constructedFile))
+
+        val csvFile = File(elementsDir, "messages.csv")
+        CsvGenerator.generateCsv(workingExport, csvFile)
+        generatedFiles.add(GeneratedFile("messages.csv", "elements/messages.csv", "csv", csvFile))
 
         if (options.generatePdf) {
             onProgress(88, "Generating PDF document...")
@@ -179,12 +183,16 @@ object ChatProcessor {
             files = generatedFiles,
             audioEntries = audioEntries,
             transcriptionEntries = transcriptionEntries,
-            participantStats = stats.participantStats
+            participantStats = stats.participantStats,
+            analytics = stats.analytics
         )
     }
 
     fun generateParticipantsJson(export: ChatExport, outputFile: File) {
         val stats = ChatParser.getChatStatistics(export)
+        val analytics = stats.analytics
+        val timeline = analytics.activityTimeline
+
         val root = JSONObject().apply {
             put("participants", JSONArray(stats.participants))
             put("message_counts", JSONObject(stats.messageCounts))
@@ -198,11 +206,82 @@ object ChatProcessor {
                     put("message_count", pStat.messageCount)
                     put("percentage", pStat.percentage)
                     put("voice_count", pStat.voiceCount)
+                    put("image_count", pStat.imageCount)
+                    put("video_count", pStat.videoCount)
+                    put("other_count", pStat.otherCount)
+                    put("links_count", pStat.linksCount)
+                    put("word_count", pStat.wordCount)
+                    put("text_message_count", pStat.textMessageCount)
+                    put("avg_words_per_message", pStat.avgWordsPerMessage)
+                    put("avg_chars_per_message", pStat.avgCharsPerMessage)
+                    put("top_words", JSONArray().apply {
+                        pStat.topWords.forEach { w ->
+                            put(JSONObject().apply {
+                                put("word", w.word)
+                                put("count", w.count)
+                            })
+                        }
+                    })
+                    put("top_emojis", JSONArray().apply {
+                        pStat.topEmojis.forEach { e ->
+                            put(JSONObject().apply {
+                                put("emoji", e.emoji)
+                                put("count", e.count)
+                            })
+                        }
+                    })
                 })
             }
             put("voice_message_counts", voiceCounts)
             put("participant_stats", statsArr)
             put("total_messages", stats.totalMessages)
+            put("total_words", analytics.totalWords)
+            put("total_links", analytics.totalLinks)
+            put("top_words", JSONArray().apply {
+                analytics.topWords.forEach { w ->
+                    put(JSONObject().apply {
+                        put("word", w.word)
+                        put("count", w.count)
+                    })
+                }
+            })
+            put("top_emojis", JSONArray().apply {
+                analytics.topEmojis.forEach { e ->
+                    put(JSONObject().apply {
+                        put("emoji", e.emoji)
+                        put("count", e.count)
+                    })
+                }
+            })
+            put("activity_timeline", JSONObject().apply {
+                put("busiest_day", timeline.busiestDay ?: JSONObject.NULL)
+                put("busiest_day_count", timeline.busiestDayCount)
+                put("busiest_hour_label", timeline.busiestHourLabel ?: JSONObject.NULL)
+                put("busiest_hour_count", timeline.busiestHourCount)
+                put("active_days_count", timeline.activeDaysCount)
+                put("busiest_date", timeline.busiestDate ?: JSONObject.NULL)
+                put("busiest_date_count", timeline.busiestDateCount)
+                put("days_of_week", JSONArray().apply {
+                    timeline.daysOfWeek.forEach { d ->
+                        put(JSONObject().apply {
+                            put("day_name", d.dayName)
+                            put("short_name", d.shortName)
+                            put("count", d.count)
+                            put("percentage", d.percentage)
+                        })
+                    }
+                })
+                put("hours_of_day", JSONArray().apply {
+                    timeline.hoursOfDay.forEach { h ->
+                        put(JSONObject().apply {
+                            put("hour", h.hour)
+                            put("label", h.label)
+                            put("count", h.count)
+                            put("percentage", h.percentage)
+                        })
+                    }
+                })
+            })
             put("date_range", JSONObject().apply {
                 put("first", stats.firstMessage ?: JSONObject.NULL)
                 put("last", stats.lastMessage ?: JSONObject.NULL)

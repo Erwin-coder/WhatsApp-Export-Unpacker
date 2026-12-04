@@ -27,11 +27,67 @@ data class ChatExport(
     var chatName: String = "WhatsApp Chat"
 )
 
+data class WordCount(
+    val word: String,
+    val count: Int
+)
+
+data class EmojiCount(
+    val emoji: String,
+    val count: Int
+)
+
+data class DayOfWeekStat(
+    val dayName: String,
+    val shortName: String,
+    val count: Int,
+    val percentage: Double
+)
+
+data class HourOfDayStat(
+    val hour: Int,
+    val label: String,
+    val count: Int,
+    val percentage: Double
+)
+
+data class ActivityTimeline(
+    val daysOfWeek: List<DayOfWeekStat> = emptyList(),
+    val hoursOfDay: List<HourOfDayStat> = emptyList(),
+    val busiestDay: String? = null,
+    val busiestDayCount: Int = 0,
+    val busiestHourLabel: String? = null,
+    val busiestHourCount: Int = 0,
+    val activeDaysCount: Int = 0,
+    val busiestDate: String? = null,
+    val busiestDateCount: Int = 0
+)
+
 data class ParticipantStat(
     val name: String,
     val messageCount: Int,
     val percentage: Double,
-    val voiceCount: Int = 0
+    val voiceCount: Int = 0,
+    val imageCount: Int = 0,
+    val videoCount: Int = 0,
+    val otherCount: Int = 0,
+    val linksCount: Int = 0,
+    val wordCount: Int = 0,
+    val textMessageCount: Int = 0,
+    val avgWordsPerMessage: Double = 0.0,
+    val avgCharsPerMessage: Double = 0.0,
+    val topWords: List<WordCount> = emptyList(),
+    val topEmojis: List<EmojiCount> = emptyList()
+)
+
+data class ChatAnalytics(
+    val totalMessages: Int = 0,
+    val totalWords: Int = 0,
+    val totalLinks: Int = 0,
+    val participantStats: List<ParticipantStat> = emptyList(),
+    val activityTimeline: ActivityTimeline = ActivityTimeline(),
+    val topWords: List<WordCount> = emptyList(),
+    val topEmojis: List<EmojiCount> = emptyList()
 )
 
 data class ChatStatistics(
@@ -46,7 +102,8 @@ data class ChatStatistics(
     val lastMessage: String?,
     val messageCounts: Map<String, Int>,
     val messagePercentages: Map<String, Double> = emptyMap(),
-    val participantStats: List<ParticipantStat> = emptyList()
+    val participantStats: List<ParticipantStat> = emptyList(),
+    val analytics: ChatAnalytics = ChatAnalytics()
 )
 
 enum class DateFilterMode {
@@ -101,7 +158,7 @@ data class ProcessingOptions(
 data class GeneratedFile(
     val name: String,
     val relativePath: String,
-    val type: String, // "json", "text", "pdf", "html"
+    val type: String, // "json", "text", "csv", "pdf", "html"
     val file: File,
     val isPreview: Boolean = false
 )
@@ -138,5 +195,6 @@ data class ProcessingResult(
     val audioEntries: List<AudioEntry>,
     val transcriptionEntries: List<TranscriptionEntry>,
     val participantStats: List<ParticipantStat> = emptyList(),
+    val analytics: ChatAnalytics = ChatAnalytics(),
     val librarySlug: String? = null
 )

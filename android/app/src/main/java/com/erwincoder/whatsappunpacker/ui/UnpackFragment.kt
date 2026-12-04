@@ -20,7 +20,10 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
+import android.view.Gravity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -32,6 +35,7 @@ import com.erwincoder.whatsappunpacker.databinding.FragmentUnpackBinding
 import com.erwincoder.whatsappunpacker.library.ExportLibraryManager
 import com.erwincoder.whatsappunpacker.model.AliasStyle
 import com.erwincoder.whatsappunpacker.model.AudioEntry
+import com.erwincoder.whatsappunpacker.model.ChatAnalytics
 import com.erwincoder.whatsappunpacker.model.ChatDaySummary
 import com.erwincoder.whatsappunpacker.model.ChatExport
 import com.erwincoder.whatsappunpacker.model.DateFilterConfig
@@ -234,6 +238,7 @@ class UnpackFragment : Fragment() {
         val ext = filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return when (ext) {
             "html", "htm" -> "text/html"
+            "csv" -> "text/csv"
             "opus", "ogg", "oga" -> "audio/ogg"
             "m4a" -> "audio/mp4"
             "mp3" -> "audio/mpeg"
@@ -667,7 +672,7 @@ class UnpackFragment : Fragment() {
                             audioEntries = result.audioEntries,
                             extractedDir = result.extractedDir,
                             transcriptions = result.transcriptionEntries,
-                            participantStats = result.participantStats
+                            analytics = result.analytics
                         )
                     }
                 }
@@ -695,7 +700,7 @@ class UnpackFragment : Fragment() {
         val files = libraryManager.getGeneratedFiles(slug)
         val audio = libraryManager.getAudioIndex(slug)
         val transcriptions = libraryManager.getTranscriptions(slug)
-        val participantStats = libraryManager.getParticipantStats(slug)
+        val analytics = libraryManager.getChatAnalytics(slug)
         val hasHtml = File(exportDir, "elements/chat.html").exists()
 
         showResults(
@@ -707,7 +712,7 @@ class UnpackFragment : Fragment() {
             audioEntries = audio,
             extractedDir = File(exportDir, "extracted"),
             transcriptions = transcriptions,
-            participantStats = participantStats
+            analytics = analytics
         )
     }
 
@@ -720,7 +725,7 @@ class UnpackFragment : Fragment() {
         audioEntries: List<AudioEntry>,
         extractedDir: File,
         transcriptions: List<TranscriptionEntry>,
-        participantStats: List<ParticipantStat>
+        analytics: ChatAnalytics
     ) {
         audioAdapter.stopPlayback()
         currentRootForWebView = rootForWebView
@@ -739,9 +744,7 @@ class UnpackFragment : Fragment() {
             binding.tvNoHtml.visibility = View.VISIBLE
         }
 
-        val totalMsgs = participantStats.sumOf { it.messageCount }
-        binding.tvStatsOverview.text = "$totalMsgs total messages across ${participantStats.size} participant(s)"
-        participantStatsAdapter.submitList(participantStats)
+        renderAnalyticsTab(analytics)
 
         val voiceList = audioEntries.filter { it.type == "voice" }
         audioAdapter.submitList(voiceList, extractedDir)
@@ -757,6 +760,128 @@ class UnpackFragment : Fragment() {
 
         binding.resultsTabs.getTabAt(0)?.select()
         showResultTab(0)
+    }
+
+    private fun renderAnalyticsTab(analytics: ChatAnalytics) {
+        val participantStats = analytics.participantStats
+        val totalMsgs = analytics.totalMessages.takeIf { it > 0 } ?: participantStats.sumOf { it.messageCount }
+        val timeline = analytics.activityTimeline
+
+        binding.tvStatsOverview.text = buildString {
+            append("$totalMsgs messages • ${analytics.totalWords} words • ${analytics.totalLinks} links")
+            if (timeline.activeDaysCount > 0) {
+                val avgPerDay = totalMsgs.toDouble() / timeline.activeDaysCount
+                append(String.format(Locale.US, " • %d active days (%.1f/day)", timeline.activeDaysCount, avgPerDay))
+            }
+        }
+
+        // Activity Timeline
+        if (timeline.daysOfWeek.isNotEmpty() || timeline.hoursOfDay.isNotEmpty()) {
+            binding.cardActivityTimeline.visibility = View.VISIBLE
+            val highlights = mutableListOf<String>()
+            timeline.busiestDay?.let { highlights.add("Busiest day: $it (${timeline.busiestDayCount})") }
+            timeline.busiestHourLabel?.let { highlights.add("Peak hour: $it (${timeline.busiestHourCount})") }
+            timeline.busiestDate?.let { highlights.add("Top date: $it (${timeline.busiestDateCount})") }
+            binding.tvTimelineHighlights.text = highlights.joinToString(" • ")
+
+            val density = resources.displayMetrics.density
+            binding.layoutDaysBars.removeAllViews()
+            val maxDayCount = (timeline.daysOfWeek.maxOfOrNull { it.count } ?: 0).coerceAtLeast(1)
+            for (d in timeline.daysOfWeek) {
+                val row = LinearLayout(requireContext()).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, (3 * density).toInt(), 0, (3 * density).toInt())
+                }
+                val label = TextView(requireContext()).apply {
+                    text = d.shortName
+                    textSize = 11.5f
+                    setTextColor(ContextCompat.getColor(requireContext(), R.color.text_secondary))
+                    layoutParams = LinearLayout.LayoutParams((36 * density).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+                }
+                val track = LinearLayout(requireContext()).apply {
+                    setBackgroundColor(0xFFEAEAEA.toInt())
+                    layoutParams = LinearLayout.LayoutParams(0, (10 * density).toInt(), 1f).apply {
+                        marginEnd = (8 * density).toInt()
+                    }
+                }
+                val fraction = d.count.toFloat() / maxDayCount.toFloat()
+                val fillWidthWeight = fraction.coerceIn(0f, 1f)
+                if (fillWidthWeight > 0f) {
+                    val fill = View(requireContext()).apply {
+                        val colorRes = if (d.dayName == timeline.busiestDay) R.color.whatsapp_green else R.color.whatsapp_light
+                        setBackgroundColor(ContextCompat.getColor(requireContext(), colorRes))
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, fillWidthWeight)
+                    }
+                    track.addView(fill)
+                }
+                if (fillWidthWeight < 1f) {
+                    val spacer = View(requireContext()).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f - fillWidthWeight)
+                    }
+                    track.addView(spacer)
+                }
+                val countTv = TextView(requireContext()).apply {
+                    text = String.format(Locale.US, "%d (%.0f%%)", d.count, d.percentage)
+                    textSize = 11f
+                    setTextColor(ContextCompat.getColor(requireContext(), R.color.text_primary))
+                    gravity = Gravity.END
+                    layoutParams = LinearLayout.LayoutParams((64 * density).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+                }
+                row.addView(label)
+                row.addView(track)
+                row.addView(countTv)
+                binding.layoutDaysBars.addView(row)
+            }
+
+            binding.layoutHoursBars.removeAllViews()
+            val maxHourCount = (timeline.hoursOfDay.maxOfOrNull { it.count } ?: 0).coerceAtLeast(1)
+            val maxBarHeightPx = (62 * density).toInt()
+            for (h in timeline.hoursOfDay) {
+                val ratio = h.count.toFloat() / maxHourCount.toFloat()
+                val barHeightPx = if (h.count == 0) (3 * density).toInt() else ((ratio * maxBarHeightPx).toInt()).coerceAtLeast((6 * density).toInt())
+                val isPeak = h.count > 0 && h.count == maxHourCount
+                val bar = View(requireContext()).apply {
+                    val color = when {
+                        h.count == 0 -> 0xFFE5E5E5.toInt()
+                        isPeak -> ContextCompat.getColor(requireContext(), R.color.whatsapp_green)
+                        else -> ContextCompat.getColor(requireContext(), R.color.whatsapp_light)
+                    }
+                    setBackgroundColor(color)
+                    layoutParams = LinearLayout.LayoutParams(0, barHeightPx, 1f).apply {
+                        setMargins((1 * density).toInt(), 0, (1 * density).toInt(), 0)
+                    }
+                }
+                binding.layoutHoursBars.addView(bar)
+            }
+        } else {
+            binding.cardActivityTimeline.visibility = View.GONE
+        }
+
+        // Global Top Emojis & Words
+        if (analytics.topEmojis.isNotEmpty() || analytics.topWords.isNotEmpty()) {
+            binding.cardGlobalWordsEmojis.visibility = View.VISIBLE
+            if (analytics.topEmojis.isNotEmpty()) {
+                binding.tvGlobalTopEmojis.visibility = View.VISIBLE
+                binding.tvGlobalTopEmojis.text = "Emojis: " + analytics.topEmojis.joinToString("  ") {
+                    "${it.emoji}×${it.count}"
+                }
+            } else {
+                binding.tvGlobalTopEmojis.visibility = View.GONE
+            }
+            if (analytics.topWords.isNotEmpty()) {
+                binding.tvGlobalTopWords.visibility = View.VISIBLE
+                binding.tvGlobalTopWords.text = "Words: " + analytics.topWords.joinToString(", ") {
+                    "${it.word} (${it.count})"
+                }
+            } else {
+                binding.tvGlobalTopWords.visibility = View.GONE
+            }
+        } else {
+            binding.cardGlobalWordsEmojis.visibility = View.GONE
+        }
+
+        participantStatsAdapter.submitList(participantStats)
     }
 
     private fun showResultTab(index: Int) {

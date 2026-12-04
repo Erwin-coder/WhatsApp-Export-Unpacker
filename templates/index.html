@@ -794,6 +794,90 @@
         .participant-stat-sub {
             font-size: 0.85em;
             color: var(--text-secondary);
+            margin-top: 4px;
+        }
+        .analytics-card {
+            background: #f9f9f9;
+            border-radius: 8px;
+            padding: 15px;
+            margin-bottom: 14px;
+        }
+        .analytics-card h4 {
+            color: var(--whatsapp-green);
+            margin-bottom: 8px;
+        }
+        .dow-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 5px 0;
+            font-size: 0.88em;
+        }
+        .dow-label {
+            width: 38px;
+            color: var(--text-secondary);
+            font-weight: 500;
+        }
+        .dow-track {
+            flex: 1;
+            height: 10px;
+            background: #e5e5e5;
+            border-radius: 5px;
+            overflow: hidden;
+        }
+        .dow-fill {
+            height: 100%;
+            background: var(--whatsapp-light);
+            border-radius: 5px;
+        }
+        .dow-fill.peak {
+            background: var(--whatsapp-green);
+        }
+        .dow-val {
+            width: 78px;
+            text-align: right;
+            font-size: 0.85em;
+        }
+        .hours-chart {
+            display: flex;
+            align-items: flex-end;
+            gap: 3px;
+            height: 76px;
+            margin-top: 10px;
+            padding-top: 6px;
+        }
+        .hour-bar {
+            flex: 1;
+            background: var(--whatsapp-light);
+            border-radius: 3px 3px 0 0;
+            min-height: 3px;
+            position: relative;
+        }
+        .hour-bar.empty {
+            background: #e5e5e5;
+        }
+        .hour-bar.peak {
+            background: var(--whatsapp-green);
+        }
+        .hours-axis {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.75em;
+            color: var(--text-secondary);
+            margin-top: 4px;
+        }
+        .pill-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 6px;
+        }
+        .stat-pill {
+            background: white;
+            border: 1px solid var(--border-color);
+            border-radius: 14px;
+            padding: 3px 10px;
+            font-size: 0.83em;
         }
     </style>
 </head>
@@ -1027,6 +1111,8 @@
                 <!-- Participant Stats Tab -->
                 <div class="tab-content" id="tab-stats">
                     <div id="stats-breakdown-overview" class="stats-breakdown-overview"></div>
+                    <div id="analytics-timeline-box" class="analytics-card hidden"></div>
+                    <div id="analytics-top-box" class="analytics-card hidden"></div>
                     <div id="stats-breakdown-list" class="stats-breakdown-list">
                         <div class="empty-state">
                             <p>No participant statistics available.</p>
@@ -1079,6 +1165,7 @@
         let baseMessageCounts = {};
         let baseMessagePercentages = {};
         let currentParticipantStats = [];
+        let currentAnalytics = { total_words: 0, total_links: 0, activity_timeline: {}, top_words: [], top_emojis: [] };
         let currentAudioFiles = [];
         let currentTranscriptions = [];
         let libraryEnabled = true;
@@ -1098,6 +1185,7 @@
         const fileIcons = {
             'json': '&#128196;',
             'text': '&#128196;',
+            'csv': '&#128202;',
             'typst': '&#128196;',
             'pdf': '&#128459;',
             'html': '&#127760;'
@@ -1237,6 +1325,13 @@
                 currentLibrarySlug = slug;
                 currentJobId = null;
                 currentParticipantStats = data.participant_stats || [];
+                currentAnalytics = {
+                    total_words: data.total_words || 0,
+                    total_links: data.total_links || 0,
+                    activity_timeline: data.activity_timeline || {},
+                    top_words: data.top_words || [],
+                    top_emojis: data.top_emojis || []
+                };
 
                 // Update results title
                 document.getElementById('results-title').textContent = data.export.chat_name || 'Export Viewer';
@@ -1735,6 +1830,13 @@
                     currentLibrarySlug = data.library_slug;
                 }
                 currentParticipantStats = data.participant_stats || [];
+                currentAnalytics = {
+                    total_words: data.total_words || 0,
+                    total_links: data.total_links || 0,
+                    activity_timeline: data.activity_timeline || {},
+                    top_words: data.top_words || [],
+                    top_emojis: data.top_emojis || []
+                };
 
                 // Load audio and transcription data from processing job
                 await loadProcessedAudioAndTranscriptions();
@@ -1801,23 +1903,97 @@
 
         function renderParticipantStats() {
             const overviewEl = document.getElementById('stats-breakdown-overview');
+            const timelineEl = document.getElementById('analytics-timeline-box');
+            const topEl = document.getElementById('analytics-top-box');
             const listEl = document.getElementById('stats-breakdown-list');
             const stats = [...currentParticipantStats].sort((a, b) => b.message_count - a.message_count);
             const totalMsgs = stats.reduce((sum, item) => sum + (item.message_count || 0), 0);
+            const tl = currentAnalytics.activity_timeline || {};
 
             if (stats.length === 0) {
                 overviewEl.textContent = 'No participant statistics available.';
+                timelineEl.classList.add('hidden');
+                topEl.classList.add('hidden');
                 listEl.innerHTML = '<div class="empty-state"><p>No participant statistics available.</p></div>';
                 return;
             }
 
-            overviewEl.textContent = `${totalMsgs} total messages across ${stats.length} participant(s)`;
-            listEl.innerHTML = '';
+            const activeDays = tl.active_days_count || 0;
+            const avgDayText = activeDays > 0 ? ` • ${activeDays} active days (${(totalMsgs / activeDays).toFixed(1)}/day)` : '';
+            overviewEl.textContent = `${totalMsgs} messages • ${currentAnalytics.total_words || 0} words • ${currentAnalytics.total_links || 0} links${avgDayText}`;
 
+            // Render Activity Timeline
+            if ((tl.days_of_week && tl.days_of_week.length > 0) || (tl.hours_of_day && tl.hours_of_day.length > 0)) {
+                timelineEl.classList.remove('hidden');
+                const highlights = [];
+                if (tl.busiest_day) highlights.push(`Busiest day: <strong>${escapeHtml(tl.busiest_day)}</strong> (${tl.busiest_day_count})`);
+                if (tl.busiest_hour_label) highlights.push(`Peak hour: <strong>${escapeHtml(tl.busiest_hour_label)}</strong> (${tl.busiest_hour_count})`);
+                if (tl.busiest_date) highlights.push(`Top date: <strong>${escapeHtml(tl.busiest_date)}</strong> (${tl.busiest_date_count})`);
+
+                const maxDay = Math.max(1, ...(tl.days_of_week || []).map(d => d.count));
+                const dowHtml = (tl.days_of_week || []).map(d => {
+                    const width = ((d.count / maxDay) * 100).toFixed(1);
+                    const peakCls = d.day_name === tl.busiest_day ? 'peak' : '';
+                    return `
+                        <div class="dow-row">
+                            <span class="dow-label">${escapeHtml(d.short_name)}</span>
+                            <div class="dow-track"><div class="dow-fill ${peakCls}" style="width:${width}%"></div></div>
+                            <span class="dow-val">${d.count} (${Number(d.percentage).toFixed(0)}%)</span>
+                        </div>
+                    `;
+                }).join('');
+
+                const maxHour = Math.max(1, ...(tl.hours_of_day || []).map(h => h.count));
+                const hoursHtml = (tl.hours_of_day || []).map(h => {
+                    const height = h.count === 0 ? 4 : Math.max(8, Math.round((h.count / maxHour) * 100));
+                    const cls = h.count === 0 ? 'empty' : (h.count === maxHour ? 'peak' : '');
+                    return `<div class="hour-bar ${cls}" style="height:${height}%" title="${h.label}: ${h.count} msgs"></div>`;
+                }).join('');
+
+                timelineEl.innerHTML = `
+                    <h4>Activity Timeline</h4>
+                    <div class="text-muted" style="font-size:0.86em; margin-bottom:10px;">${highlights.join(' &bull; ')}</div>
+                    <strong style="font-size:0.9em;">Busiest Days of the Week</strong>
+                    <div style="margin-top:6px;">${dowHtml}</div>
+                    <strong style="font-size:0.9em; display:block; margin-top:12px;">Active Hours of the Day (00–23)</strong>
+                    <div class="hours-chart">${hoursHtml}</div>
+                    <div class="hours-axis"><span>00:00</span><span>12:00</span><span>23:00</span></div>
+                `;
+            } else {
+                timelineEl.classList.add('hidden');
+            }
+
+            // Render Top Emojis & Words
+            const topEmojis = currentAnalytics.top_emojis || [];
+            const topWords = currentAnalytics.top_words || [];
+            if (topEmojis.length > 0 || topWords.length > 0) {
+                topEl.classList.remove('hidden');
+                const emojiPills = topEmojis.map(e => `<span class="stat-pill">${escapeHtml(e.emoji)} &times;${e.count}</span>`).join('');
+                const wordPills = topWords.map(w => `<span class="stat-pill">${escapeHtml(w.word)} (${w.count})</span>`).join('');
+                topEl.innerHTML = `
+                    <h4>Top Emojis &amp; Words</h4>
+                    ${topEmojis.length ? `<div class="text-muted" style="font-size:0.83em;">Emojis</div><div class="pill-row">${emojiPills}</div>` : ''}
+                    ${topWords.length ? `<div class="text-muted" style="font-size:0.83em; margin-top:8px;">Words</div><div class="pill-row">${wordPills}</div>` : ''}
+                `;
+            } else {
+                topEl.classList.add('hidden');
+            }
+
+            listEl.innerHTML = '';
             stats.forEach((item, idx) => {
                 const pct = Number(item.percentage ?? 0);
                 const pctFormatted = pct.toFixed(1);
-                const voiceText = item.voice_count > 0 ? ` • ${item.voice_count} voice` : '';
+                const mediaParts = [];
+                if (item.voice_count > 0) mediaParts.push(`Voice: ${item.voice_count}`);
+                if (item.image_count > 0) mediaParts.push(`Images: ${item.image_count}`);
+                if (item.video_count > 0) mediaParts.push(`Videos: ${item.video_count}`);
+                if (item.other_count > 0) mediaParts.push(`Files: ${item.other_count}`);
+                if (item.links_count > 0) mediaParts.push(`Links: ${item.links_count}`);
+                const mediaText = mediaParts.length ? mediaParts.join(' &bull; ') : 'Media &amp; Links: None';
+                const wordLine = `${item.word_count || 0} words &bull; avg ${Number(item.avg_words_per_message || 0).toFixed(1)} words/msg (${Math.round(item.avg_chars_per_message || 0)} chars)`;
+                const pEmojis = (item.top_emojis || []).map(e => `${escapeHtml(e.emoji)}&times;${e.count}`).join('  ');
+                const pWords = (item.top_words || []).map(w => `${escapeHtml(w.word)} (${w.count})`).join(', ');
+
                 const card = document.createElement('div');
                 card.className = 'participant-stat-card';
                 card.innerHTML = `
@@ -1831,9 +2007,11 @@
                     <div class="stat-bar-track">
                         <div class="stat-bar-fill" style="width: ${Math.min(100, Math.max(0, pct))}%"></div>
                     </div>
-                    <div class="participant-stat-sub">
-                        ${item.message_count} of ${totalMsgs} messages${voiceText}
-                    </div>
+                    <div class="participant-stat-sub"><strong>${item.message_count} of ${totalMsgs} messages</strong></div>
+                    <div class="participant-stat-sub">${wordLine}</div>
+                    <div class="participant-stat-sub">${mediaText}</div>
+                    ${pEmojis ? `<div class="participant-stat-sub" style="color:#1a1a1a;">Top emojis: ${pEmojis}</div>` : ''}
+                    ${pWords ? `<div class="participant-stat-sub" style="color:var(--whatsapp-teal);">Top words: ${pWords}</div>` : ''}
                 `;
                 listEl.appendChild(card);
             });

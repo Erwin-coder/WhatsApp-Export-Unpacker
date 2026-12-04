@@ -9,6 +9,7 @@ import com.erwincoder.whatsappunpacker.model.ProcessingOptions
 import com.erwincoder.whatsappunpacker.processor.ChatDateUtils
 import com.erwincoder.whatsappunpacker.processor.ChatParser
 import com.erwincoder.whatsappunpacker.processor.ChatProcessor
+import com.erwincoder.whatsappunpacker.processor.CsvGenerator
 import com.erwincoder.whatsappunpacker.processor.HtmlGenerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -238,5 +239,48 @@ class ChatProcessorTest {
         assertTrue(jsonText.contains("message_percentages"))
         assertTrue(jsonText.contains("participant_stats"))
         assertTrue(jsonText.contains("75"))
+    }
+
+    @Test
+    fun deepAnalytics_andCsvExport_workCorrectly() {
+        val sample = """
+            03/01/2025, 21:10 - Alice: Check this project link https://example.com/docs 😂😂
+            03/01/2025, 21:12 - Alice: Project meeting tomorrow morning 😂
+            03/01/2025, 21:15 - Alice: Project notes ready
+            04/01/2025, 09:05 - Bob: IMG-20250104-WA0001.jpg (file attached)
+            04/01/2025, 09:10 - Bob: Awesome project update!
+        """.trimIndent()
+
+        val export = ChatParser.parseChatText(sample)
+        val stats = ChatParser.getChatStatistics(export)
+        val analytics = stats.analytics
+
+        assertEquals(5, analytics.totalMessages)
+        assertEquals(1, analytics.totalLinks)
+        assertTrue(analytics.totalWords >= 12)
+        assertEquals(2, analytics.activityTimeline.activeDaysCount)
+        assertEquals("Friday", analytics.activityTimeline.busiestDay)
+        assertEquals(3, analytics.activityTimeline.busiestDayCount)
+        assertEquals("21:00 - 21:59", analytics.activityTimeline.busiestHourLabel)
+        assertEquals(3, analytics.activityTimeline.busiestHourCount)
+        assertEquals("😂", analytics.topEmojis.first().emoji)
+        assertEquals(3, analytics.topEmojis.first().count)
+        assertEquals("project", analytics.topWords.first().word)
+        assertEquals(4, analytics.topWords.first().count)
+
+        val alice = analytics.participantStats.first { it.name == "Alice" }
+        assertEquals(1, alice.linksCount)
+        assertTrue(alice.wordCount > 0)
+        assertTrue(alice.avgWordsPerMessage > 0.0)
+
+        val bob = analytics.participantStats.first { it.name == "Bob" }
+        assertEquals(1, bob.imageCount)
+
+        val csvFile = File(tempFolder.newFolder("csv"), "messages.csv")
+        CsvGenerator.generateCsv(export, csvFile)
+        val csvText = csvFile.readText(Charsets.UTF_8)
+        assertTrue(csvText.startsWith("\uFEFFMessage #,Timestamp,Date,Time,Day of Week,Sender,Type,Content"))
+        assertTrue(csvText.contains("https://example.com/docs"))
+        assertTrue(csvText.contains("IMG-20250104-WA0001.jpg"))
     }
 }

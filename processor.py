@@ -6,6 +6,7 @@ This module provides the backend for the web UI.
 """
 
 import copy
+import csv
 import json
 import os
 import random
@@ -13,6 +14,7 @@ import re
 import shutil
 import subprocess
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from pathlib import Path
@@ -334,11 +336,249 @@ def extract_whatsapp_export(zip_path: Path, output_dir: Path | None = None) -> C
     return export
 
 
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_WORD_RE = re.compile(r"[A-Za-z0-9'\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF\u4E00-\u9FFF]{3,}")
+_STOP_WORDS = {
+    "the", "and", "for", "that", "this", "with", "you", "your", "are", "was", "were",
+    "have", "has", "had", "from", "not", "but", "what", "when", "where", "which", "who",
+    "why", "how", "all", "can", "just", "will", "would", "could", "should", "been",
+    "being", "into", "out", "about", "there", "their", "they", "them", "then", "than",
+    "she", "him", "her", "his", "its", "our", "yes", "yeah", "yep", "nah", "nope",
+    "okay", "ok", "lol", "haha", "http", "https", "www", "com", "org", "net",
+    "message", "deleted", "media", "omitted", "null", "also", "more", "some", "very",
+    "like", "one", "two", "get", "got", "see", "now", "here", "too", "did", "does",
+}
+
+
+def _is_emoji_cp(cp: int) -> bool:
+    return (
+        0x1F300 <= cp <= 0x1FAFF
+        or 0x2600 <= cp <= 0x27BF
+        or 0x1F1E6 <= cp <= 0x1F1FF
+        or 0x231A <= cp <= 0x23FA
+    )
+
+
+def _extract_emojis(text: str) -> list[str]:
+    emojis: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        cp = ord(text[i])
+        if _is_emoji_cp(cp):
+            seq = [text[i]]
+            j = i + 1
+            while j < n:
+                ncp = ord(text[j])
+                if ncp in (0xFE0F, 0xFE0E) or 0x1F3FB <= ncp <= 0x1F3FF:
+                    seq.append(text[j])
+                    j += 1
+                elif ncp == 0x200D and j + 1 < n:
+                    seq.append(text[j])
+                    seq.append(text[j + 1])
+                    j += 2
+                else:
+                    break
+            emojis.append("".join(seq))
+            i = j
+        else:
+            i += 1
+    return emojis
+
+
+def _extract_words(text: str) -> list[str]:
+    cleaned = _URL_RE.sub(" ", text)
+    words = []
+    for match in _WORD_RE.findall(cleaned.lower()):
+        w = match.strip("'")
+        if len(w) >= 3 and w not in _STOP_WORDS and not w.isdigit():
+            words.append(w)
+    return words
+
+
+def compute_chat_analytics(export: ChatExport) -> dict:
+    """Compute deep activity timeline, word/emoji, media, and link analytics."""
+    total_messages = len(export.messages)
+    order = detect_date_order([m.timestamp for m in export.messages])
+
+    dow_counts = [0] * 7
+    hour_counts = [0] * 24
+    date_counts: dict[date, int] = {}
+    global_words: Counter[str] = Counter()
+    global_emojis: Counter[str] = Counter()
+    total_words = 0
+    total_links = 0
+
+    per_person: dict[str, dict] = {}
+    for p in sorted(export.participants):
+        per_person[p] = {
+            "total_msgs": 0,
+            "text_msgs": 0,
+            "words": 0,
+            "chars": 0,
+            "voice": 0,
+            "images": 0,
+            "videos": 0,
+            "other": 0,
+            "links": 0,
+            "word_freq": Counter(),
+            "emoji_freq": Counter(),
+        }
+
+    for msg in export.messages:
+        acc = per_person.setdefault(
+            msg.sender,
+            {
+                "total_msgs": 0,
+                "text_msgs": 0,
+                "words": 0,
+                "chars": 0,
+                "voice": 0,
+                "images": 0,
+                "videos": 0,
+                "other": 0,
+                "links": 0,
+                "word_freq": Counter(),
+                "emoji_freq": Counter(),
+            },
+        )
+        acc["total_msgs"] += 1
+
+        dt = parse_whatsapp_timestamp(msg.timestamp, order)
+        if dt is not None:
+            dow_counts[dt.weekday()] += 1
+            hour_counts[dt.hour] += 1
+            d = dt.date()
+            date_counts[d] = date_counts.get(d, 0) + 1
+
+        if msg.is_attachment:
+            if msg.attachment_type == "voice":
+                acc["voice"] += 1
+            elif msg.attachment_type == "image":
+                acc["images"] += 1
+            elif msg.attachment_type == "video":
+                acc["videos"] += 1
+            else:
+                acc["other"] += 1
+        else:
+            acc["text_msgs"] += 1
+            wc = len(msg.content.split())
+            acc["words"] += wc
+            acc["chars"] += len(msg.content)
+            total_words += wc
+
+            urls = _URL_RE.findall(msg.content)
+            acc["links"] += len(urls)
+            total_links += len(urls)
+
+            for w in _extract_words(msg.content):
+                acc["word_freq"][w] += 1
+                global_words[w] += 1
+            for e in _extract_emojis(msg.content):
+                acc["emoji_freq"][e] += 1
+                global_emojis[e] += 1
+
+    participant_stats = []
+    for name, acc in per_person.items():
+        cnt = acc["total_msgs"]
+        text_cnt = acc["text_msgs"]
+        pct = round((cnt * 100.0) / total_messages, 2) if total_messages > 0 else 0.0
+        avg_words = round(acc["words"] / text_cnt, 1) if text_cnt > 0 else 0.0
+        avg_chars = round(acc["chars"] / text_cnt, 1) if text_cnt > 0 else 0.0
+        participant_stats.append({
+            "name": name,
+            "message_count": cnt,
+            "percentage": pct,
+            "voice_count": acc["voice"],
+            "image_count": acc["images"],
+            "video_count": acc["videos"],
+            "other_count": acc["other"],
+            "links_count": acc["links"],
+            "word_count": acc["words"],
+            "text_message_count": text_cnt,
+            "avg_words_per_message": avg_words,
+            "avg_chars_per_message": avg_chars,
+            "top_words": [{"word": w, "count": c} for w, c in acc["word_freq"].most_common(5)],
+            "top_emojis": [{"emoji": e, "count": c} for e, c in acc["emoji_freq"].most_common(5)],
+        })
+    participant_stats.sort(key=lambda x: x["message_count"], reverse=True)
+
+    dow_labels = [
+        ("Monday", "Mon"),
+        ("Tuesday", "Tue"),
+        ("Wednesday", "Wed"),
+        ("Thursday", "Thu"),
+        ("Friday", "Fri"),
+        ("Saturday", "Sat"),
+        ("Sunday", "Sun"),
+    ]
+    total_dated = sum(dow_counts)
+    days_of_week = []
+    for idx, (full_name, short_name) in enumerate(dow_labels):
+        c = dow_counts[idx]
+        pct = round((c * 100.0) / total_dated, 1) if total_dated > 0 else 0.0
+        days_of_week.append({
+            "day_name": full_name,
+            "short_name": short_name,
+            "count": c,
+            "percentage": pct,
+        })
+
+    busiest_day_item = max(days_of_week, key=lambda x: x["count"], default=None)
+    if busiest_day_item and busiest_day_item["count"] == 0:
+        busiest_day_item = None
+
+    hours_of_day = []
+    for h in range(24):
+        c = hour_counts[h]
+        pct = round((c * 100.0) / total_dated, 1) if total_dated > 0 else 0.0
+        hours_of_day.append({
+            "hour": h,
+            "label": f"{h:02d}:00",
+            "count": c,
+            "percentage": pct,
+        })
+
+    busiest_hour_item = max(hours_of_day, key=lambda x: x["count"], default=None)
+    if busiest_hour_item and busiest_hour_item["count"] == 0:
+        busiest_hour_item = None
+
+    busiest_date_pair = max(date_counts.items(), key=lambda x: x[1], default=None)
+
+    activity_timeline = {
+        "days_of_week": days_of_week,
+        "hours_of_day": hours_of_day,
+        "busiest_day": busiest_day_item["day_name"] if busiest_day_item else None,
+        "busiest_day_count": busiest_day_item["count"] if busiest_day_item else 0,
+        "busiest_hour_label": (
+            f"{busiest_hour_item['hour']:02d}:00 - {busiest_hour_item['hour']:02d}:59"
+            if busiest_hour_item
+            else None
+        ),
+        "busiest_hour_count": busiest_hour_item["count"] if busiest_hour_item else 0,
+        "active_days_count": len(date_counts),
+        "busiest_date": busiest_date_pair[0].isoformat() if busiest_date_pair else None,
+        "busiest_date_count": busiest_date_pair[1] if busiest_date_pair else 0,
+    }
+
+    return {
+        "total_messages": total_messages,
+        "total_words": total_words,
+        "total_links": total_links,
+        "participant_stats": participant_stats,
+        "activity_timeline": activity_timeline,
+        "top_words": [{"word": w, "count": c} for w, c in global_words.most_common(10)],
+        "top_emojis": [{"emoji": e, "count": c} for e, c in global_emojis.most_common(10)],
+    }
+
+
 def get_chat_statistics(export: ChatExport) -> dict:
     """Calculate statistics about the chat export."""
-    total = len(export.messages)
+    analytics = compute_chat_analytics(export)
     stats = {
-        "total_messages": total,
+        "total_messages": analytics["total_messages"],
+        "total_words": analytics["total_words"],
+        "total_links": analytics["total_links"],
         "participants": sorted(list(export.participants)),
         "participant_count": len(export.participants),
         "voice_messages": len(export.voice_messages),
@@ -349,29 +589,20 @@ def get_chat_statistics(export: ChatExport) -> dict:
         "last_message": None,
         "message_counts": {},
         "message_percentages": {},
-        "participant_stats": [],
+        "participant_stats": analytics["participant_stats"],
+        "activity_timeline": analytics["activity_timeline"],
+        "top_words": analytics["top_words"],
+        "top_emojis": analytics["top_emojis"],
     }
 
     if export.messages:
         stats["first_message"] = export.messages[0].timestamp
         stats["last_message"] = export.messages[-1].timestamp
 
-    for participant in stats["participants"]:
-        count = sum(1 for m in export.messages if m.sender == participant)
-        voice_count = sum(
-            1 for m in export.messages if m.sender == participant and m.attachment_type == "voice"
-        )
-        pct = round((count * 100.0) / total, 2) if total > 0 else 0.0
-        stats["message_counts"][participant] = count
-        stats["message_percentages"][participant] = pct
-        stats["participant_stats"].append({
-            "name": participant,
-            "message_count": count,
-            "percentage": pct,
-            "voice_count": voice_count,
-        })
+    for entry in analytics["participant_stats"]:
+        stats["message_counts"][entry["name"]] = entry["message_count"]
+        stats["message_percentages"][entry["name"]] = entry["percentage"]
 
-    stats["participant_stats"].sort(key=lambda x: x["message_count"], reverse=True)
     return stats
 
 
@@ -536,6 +767,11 @@ def generate_participants_json(export: ChatExport, output_path: Path) -> None:
         "voice_message_counts": {},
         "participant_stats": stats["participant_stats"],
         "total_messages": stats["total_messages"],
+        "total_words": stats["total_words"],
+        "total_links": stats["total_links"],
+        "top_words": stats["top_words"],
+        "top_emojis": stats["top_emojis"],
+        "activity_timeline": stats["activity_timeline"],
         "date_range": {
             "first": stats["first_message"],
             "last": stats["last_message"],
@@ -554,6 +790,57 @@ def generate_participants_json(export: ChatExport, output_path: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(participants_data, f, indent=2, ensure_ascii=False)
+
+
+def generate_messages_csv(export: ChatExport, output_path: Path) -> None:
+    """Generate Excel-compatible UTF-8 BOM CSV export of all messages."""
+    order = detect_date_order([m.timestamp for m in export.messages])
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(output_path, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            "Message #",
+            "Timestamp",
+            "Date",
+            "Time",
+            "Day of Week",
+            "Sender",
+            "Type",
+            "Content",
+            "Attachment",
+            "Link Count",
+            "Word Count",
+            "Transcription",
+        ])
+
+        for idx, msg in enumerate(export.messages, start=1):
+            dt = parse_whatsapp_timestamp(msg.timestamp, order)
+            date_str = dt.date().isoformat() if dt else ""
+            time_str = dt.time().strftime("%H:%M:%S") if dt else ""
+            dow_str = dt.strftime("%A") if dt else ""
+
+            msg_type = (msg.attachment_type or "other") if msg.is_attachment else "text"
+            content_text = "" if msg.is_attachment else msg.content
+            attachment_name = msg.attachment_name or ""
+            link_count = 0 if msg.is_attachment else len(_URL_RE.findall(msg.content))
+            word_count = 0 if msg.is_attachment else len(msg.content.split())
+            transcription = msg.transcription or ""
+
+            writer.writerow([
+                idx,
+                msg.timestamp,
+                date_str,
+                time_str,
+                dow_str,
+                msg.sender,
+                msg_type,
+                content_text,
+                attachment_name,
+                link_count,
+                word_count,
+                transcription,
+            ])
 
 
 def generate_audio_index(export: ChatExport, output_path: Path) -> None:

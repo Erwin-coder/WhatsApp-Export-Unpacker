@@ -39,6 +39,7 @@ class FilesAdapter(
             binding.tvFileIcon.text = when (item.type.lowercase(Locale.ROOT)) {
                 "pdf" -> "\uD83D\uDCC4"
                 "html" -> "\uD83C\uDF10"
+                "csv" -> "\uD83D\uDCCA"
                 "json" -> "\uD83D\uDDC2\uFE0F"
                 else -> "\uD83D\uDCDD"
             }

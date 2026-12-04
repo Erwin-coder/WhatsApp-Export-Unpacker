@@ -166,30 +166,16 @@ object ChatParser {
 
     fun getChatStatistics(export: ChatExport): ChatStatistics {
         val sortedParticipants = export.participants.sorted()
-        val total = export.messages.size
+        val analytics = ChatAnalyticsCalculator.compute(export)
         val counts = linkedMapOf<String, Int>()
         val percentages = linkedMapOf<String, Double>()
-        val statsList = mutableListOf<com.erwincoder.whatsappunpacker.model.ParticipantStat>()
-
-        for (p in sortedParticipants) {
-            val count = export.messages.count { it.sender == p }
-            val voiceCount = export.messages.count { it.sender == p && it.attachmentType == "voice" }
-            val pct = if (total > 0) kotlin.math.round((count * 10000.0) / total) / 100.0 else 0.0
-            counts[p] = count
-            percentages[p] = pct
-            statsList.add(
-                com.erwincoder.whatsappunpacker.model.ParticipantStat(
-                    name = p,
-                    messageCount = count,
-                    percentage = pct,
-                    voiceCount = voiceCount
-                )
-            )
+        for (pStat in analytics.participantStats) {
+            counts[pStat.name] = pStat.messageCount
+            percentages[pStat.name] = pStat.percentage
         }
-        statsList.sortByDescending { it.messageCount }
 
         return ChatStatistics(
-            totalMessages = total,
+            totalMessages = analytics.totalMessages,
             participants = sortedParticipants,
             participantCount = export.participants.size,
             voiceMessages = export.voiceMessages.size,
@@ -200,7 +186,8 @@ object ChatParser {
             lastMessage = export.messages.lastOrNull()?.timestamp,
             messageCounts = counts,
             messagePercentages = percentages,
-            participantStats = statsList
+            participantStats = analytics.participantStats,
+            analytics = analytics
         )
     }
 }

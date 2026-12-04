@@ -1,13 +1,19 @@
 package com.erwincoder.whatsappunpacker.library
 
 import android.content.Context
+import com.erwincoder.whatsappunpacker.model.ActivityTimeline
 import com.erwincoder.whatsappunpacker.model.AudioEntry
+import com.erwincoder.whatsappunpacker.model.ChatAnalytics
 import com.erwincoder.whatsappunpacker.model.ChatStatistics
+import com.erwincoder.whatsappunpacker.model.DayOfWeekStat
+import com.erwincoder.whatsappunpacker.model.EmojiCount
 import com.erwincoder.whatsappunpacker.model.GeneratedFile
+import com.erwincoder.whatsappunpacker.model.HourOfDayStat
 import com.erwincoder.whatsappunpacker.model.LibraryEntry
 import com.erwincoder.whatsappunpacker.model.ParticipantStat
 import com.erwincoder.whatsappunpacker.model.ProcessingOptions
 import com.erwincoder.whatsappunpacker.model.TranscriptionEntry
+import com.erwincoder.whatsappunpacker.model.WordCount
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -250,39 +256,127 @@ class ExportLibraryManager(context: Context) {
     }
 
     fun getParticipantStats(slug: String): List<ParticipantStat> {
-        val dir = getExportDir(slug) ?: return emptyList()
+        return getChatAnalytics(slug).participantStats
+    }
+
+    fun getChatAnalytics(slug: String): ChatAnalytics {
+        val dir = getExportDir(slug) ?: return ChatAnalytics()
         val file = File(dir, "analysis/participants.json")
-        if (!file.exists()) return emptyList()
+        if (!file.exists()) return ChatAnalytics()
         return try {
             val root = JSONObject(file.readText(Charsets.UTF_8))
+            val totalMessages = root.optInt("total_messages", 0).coerceAtLeast(0)
+            val totalWords = root.optInt("total_words", 0)
+            val totalLinks = root.optInt("total_links", 0)
+
+            fun parseWords(arr: JSONArray?): List<WordCount> {
+                if (arr == null) return emptyList()
+                return (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    WordCount(o.optString("word"), o.optInt("count", 0))
+                }
+            }
+
+            fun parseEmojis(arr: JSONArray?): List<EmojiCount> {
+                if (arr == null) return emptyList()
+                return (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    EmojiCount(o.optString("emoji"), o.optInt("count", 0))
+                }
+            }
+
             val arr = root.optJSONArray("participant_stats")
-            if (arr != null && arr.length() > 0) {
+            val participantStats = if (arr != null && arr.length() > 0) {
                 (0 until arr.length()).mapNotNull { i ->
                     val obj = arr.optJSONObject(i) ?: return@mapNotNull null
                     ParticipantStat(
                         name = obj.optString("name"),
                         messageCount = obj.optInt("message_count", 0),
                         percentage = obj.optDouble("percentage", 0.0),
-                        voiceCount = obj.optInt("voice_count", 0)
+                        voiceCount = obj.optInt("voice_count", 0),
+                        imageCount = obj.optInt("image_count", 0),
+                        videoCount = obj.optInt("video_count", 0),
+                        otherCount = obj.optInt("other_count", 0),
+                        linksCount = obj.optInt("links_count", 0),
+                        wordCount = obj.optInt("word_count", 0),
+                        textMessageCount = obj.optInt("text_message_count", 0),
+                        avgWordsPerMessage = obj.optDouble("avg_words_per_message", 0.0),
+                        avgCharsPerMessage = obj.optDouble("avg_chars_per_message", 0.0),
+                        topWords = parseWords(obj.optJSONArray("top_words")),
+                        topEmojis = parseEmojis(obj.optJSONArray("top_emojis"))
                     )
                 }.sortedByDescending { it.messageCount }
             } else {
-                val countsObj = root.optJSONObject("message_counts") ?: return emptyList()
+                val countsObj = root.optJSONObject("message_counts")
                 val voiceObj = root.optJSONObject("voice_message_counts")
-                val total = root.optInt("total_messages", 0).coerceAtLeast(0)
                 val list = mutableListOf<ParticipantStat>()
-                val keys = countsObj.keys()
-                while (keys.hasNext()) {
-                    val name = keys.next()
-                    val cnt = countsObj.optInt(name, 0)
-                    val pct = if (total > 0) kotlin.math.round((cnt * 10000.0) / total) / 100.0 else 0.0
-                    val voiceCnt = voiceObj?.optInt(name, 0) ?: 0
-                    list.add(ParticipantStat(name, cnt, pct, voiceCnt))
+                if (countsObj != null) {
+                    val keys = countsObj.keys()
+                    while (keys.hasNext()) {
+                        val name = keys.next()
+                        val cnt = countsObj.optInt(name, 0)
+                        val pct = if (totalMessages > 0) kotlin.math.round((cnt * 10000.0) / totalMessages) / 100.0 else 0.0
+                        val voiceCnt = voiceObj?.optInt(name, 0) ?: 0
+                        list.add(ParticipantStat(name = name, messageCount = cnt, percentage = pct, voiceCount = voiceCnt))
+                    }
                 }
                 list.sortedByDescending { it.messageCount }
             }
+
+            val tlObj = root.optJSONObject("activity_timeline")
+            val timeline = if (tlObj != null) {
+                val dowArr = tlObj.optJSONArray("days_of_week")
+                val dowList = if (dowArr != null) {
+                    (0 until dowArr.length()).mapNotNull { i ->
+                        val o = dowArr.optJSONObject(i) ?: return@mapNotNull null
+                        DayOfWeekStat(
+                            dayName = o.optString("day_name"),
+                            shortName = o.optString("short_name"),
+                            count = o.optInt("count", 0),
+                            percentage = o.optDouble("percentage", 0.0)
+                        )
+                    }
+                } else emptyList()
+
+                val hrArr = tlObj.optJSONArray("hours_of_day")
+                val hrList = if (hrArr != null) {
+                    (0 until hrArr.length()).mapNotNull { i ->
+                        val o = hrArr.optJSONObject(i) ?: return@mapNotNull null
+                        HourOfDayStat(
+                            hour = o.optInt("hour", 0),
+                            label = o.optString("label"),
+                            count = o.optInt("count", 0),
+                            percentage = o.optDouble("percentage", 0.0)
+                        )
+                    }
+                } else emptyList()
+
+                ActivityTimeline(
+                    daysOfWeek = dowList,
+                    hoursOfDay = hrList,
+                    busiestDay = if (tlObj.isNull("busiest_day")) null else tlObj.optString("busiest_day"),
+                    busiestDayCount = tlObj.optInt("busiest_day_count", 0),
+                    busiestHourLabel = if (tlObj.isNull("busiest_hour_label")) null else tlObj.optString("busiest_hour_label"),
+                    busiestHourCount = tlObj.optInt("busiest_hour_count", 0),
+                    activeDaysCount = tlObj.optInt("active_days_count", 0),
+                    busiestDate = if (tlObj.isNull("busiest_date")) null else tlObj.optString("busiest_date"),
+                    busiestDateCount = tlObj.optInt("busiest_date_count", 0)
+                )
+            } else {
+                ActivityTimeline()
+            }
+
+            ChatAnalytics(
+                totalMessages = totalMessages,
+                totalWords = totalWords,
+                totalLinks = totalLinks,
+                participantStats = participantStats,
+                activityTimeline = timeline,
+                topWords = parseWords(root.optJSONArray("top_words")),
+                topEmojis = parseEmojis(root.optJSONArray("top_emojis"))
+            )
         } catch (_: Exception) {
-            emptyList()
+            ChatAnalytics()
         }
     }
 }
