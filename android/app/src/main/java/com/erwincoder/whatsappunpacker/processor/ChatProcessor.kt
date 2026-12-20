@@ -282,6 +282,23 @@ object ChatProcessor {
                     }
                 })
             })
+            put("time_series", JSONObject().apply {
+                fun toJsonArr(list: List<com.erwincoder.whatsappunpacker.model.TimeSeriesPoint>): JSONArray {
+                    return JSONArray().apply {
+                        list.forEach { pt ->
+                            put(JSONObject().apply {
+                                put("key", pt.key)
+                                put("label", pt.label)
+                                put("count", pt.count)
+                            })
+                        }
+                    }
+                }
+                put("hourly", toJsonArr(analytics.timeSeries.hourly))
+                put("daily", toJsonArr(analytics.timeSeries.daily))
+                put("weekly", toJsonArr(analytics.timeSeries.weekly))
+                put("monthly", toJsonArr(analytics.timeSeries.monthly))
+            })
             put("date_range", JSONObject().apply {
                 put("first", stats.firstMessage ?: JSONObject.NULL)
                 put("last", stats.lastMessage ?: JSONObject.NULL)

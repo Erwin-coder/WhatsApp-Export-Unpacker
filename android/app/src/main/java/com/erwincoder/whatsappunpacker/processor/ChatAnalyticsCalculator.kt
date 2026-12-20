@@ -7,9 +7,16 @@ import com.erwincoder.whatsappunpacker.model.DayOfWeekStat
 import com.erwincoder.whatsappunpacker.model.EmojiCount
 import com.erwincoder.whatsappunpacker.model.HourOfDayStat
 import com.erwincoder.whatsappunpacker.model.ParticipantStat
+import com.erwincoder.whatsappunpacker.model.TimeSeriesData
+import com.erwincoder.whatsappunpacker.model.TimeSeriesPoint
 import com.erwincoder.whatsappunpacker.model.WordCount
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.round
 
@@ -98,6 +105,7 @@ object ChatAnalyticsCalculator {
         val dowCounts = IntArray(7) // Monday=0 .. Sunday=6
         val hourCounts = IntArray(24)
         val dateCounts = linkedMapOf<LocalDate, Int>()
+        val hourBucketCounts = linkedMapOf<LocalDateTime, Int>()
 
         val globalWords = linkedMapOf<String, Int>()
         val globalEmojis = linkedMapOf<String, Int>()
@@ -132,6 +140,8 @@ object ChatAnalyticsCalculator {
                 hourCounts[dt.hour]++
                 val d = dt.toLocalDate()
                 dateCounts[d] = (dateCounts[d] ?: 0) + 1
+                val hourBucket = dt.truncatedTo(ChronoUnit.HOURS)
+                hourBucketCounts[hourBucket] = (hourBucketCounts[hourBucket] ?: 0) + 1
             }
 
             if (msg.isAttachment) {
@@ -232,14 +242,136 @@ object ChatAnalyticsCalculator {
             busiestDateCount = busiestDateEntry?.value ?: 0
         )
 
+        val timeSeries = buildTimeSeries(dateCounts, hourBucketCounts)
+
         return ChatAnalytics(
             totalMessages = totalMessages,
             totalWords = totalWords,
             totalLinks = totalLinks,
             participantStats = participantStats,
             activityTimeline = timeline,
+            timeSeries = timeSeries,
             topWords = globalWords.entries.sortedByDescending { it.value }.take(10).map { WordCount(it.key, it.value) },
             topEmojis = globalEmojis.entries.sortedByDescending { it.value }.take(10).map { EmojiCount(it.key, it.value) }
+        )
+    }
+
+    private fun buildTimeSeries(
+        dateCounts: Map<LocalDate, Int>,
+        hourBucketCounts: Map<LocalDateTime, Int>
+    ): TimeSeriesData {
+        if (dateCounts.isEmpty()) return TimeSeriesData()
+
+        val sortedDates = dateCounts.keys.sorted()
+        val minDate = sortedDates.first()
+        val maxDate = sortedDates.last()
+
+        // 1. Daily series (fill continuous gap days up to 730 days)
+        val daily = mutableListOf<TimeSeriesPoint>()
+        if (ChronoUnit.DAYS.between(minDate, maxDate) <= 730) {
+            var cur = minDate
+            while (!cur.isAfter(maxDate)) {
+                val ds = cur.toString()
+                daily.add(TimeSeriesPoint(ds, ds, dateCounts[cur] ?: 0))
+                cur = cur.plusDays(1)
+            }
+        } else {
+            for (d in sortedDates) {
+                val ds = d.toString()
+                daily.add(TimeSeriesPoint(ds, ds, dateCounts[d] ?: 0))
+            }
+        }
+
+        // 2. Weekly series (Monday-aligned, fill continuous gap weeks up to 260 weeks)
+        val weekCounts = linkedMapOf<LocalDate, Int>()
+        for ((d, cnt) in dateCounts) {
+            val wk = d.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            weekCounts[wk] = (weekCounts[wk] ?: 0) + cnt
+        }
+        val sortedWeeks = weekCounts.keys.sorted()
+        val weekly = mutableListOf<TimeSeriesPoint>()
+        if (sortedWeeks.isNotEmpty()) {
+            val minW = sortedWeeks.first()
+            val maxW = sortedWeeks.last()
+            if (ChronoUnit.WEEKS.between(minW, maxW) <= 260) {
+                var cur = minW
+                while (!cur.isAfter(maxW)) {
+                    val ws = cur.toString()
+                    weekly.add(TimeSeriesPoint(ws, ws, weekCounts[cur] ?: 0))
+                    cur = cur.plusWeeks(1)
+                }
+            } else {
+                for (w in sortedWeeks) {
+                    val ws = w.toString()
+                    weekly.add(TimeSeriesPoint(ws, ws, weekCounts[w] ?: 0))
+                }
+            }
+        }
+
+        // 3. Monthly series (fill continuous gap months up to 240 months)
+        val monthCounts = linkedMapOf<YearMonth, Int>()
+        for ((d, cnt) in dateCounts) {
+            val ym = YearMonth.from(d)
+            monthCounts[ym] = (monthCounts[ym] ?: 0) + cnt
+        }
+        val sortedMonths = monthCounts.keys.sorted()
+        val monthly = mutableListOf<TimeSeriesPoint>()
+        if (sortedMonths.isNotEmpty()) {
+            val minM = sortedMonths.first()
+            val maxM = sortedMonths.last()
+            if (ChronoUnit.MONTHS.between(minM, maxM) <= 240) {
+                var cur = minM
+                while (!cur.isAfter(maxM)) {
+                    val ms = cur.toString()
+                    monthly.add(TimeSeriesPoint(ms, ms, monthCounts[cur] ?: 0))
+                    cur = cur.plusMonths(1)
+                }
+            } else {
+                for (m in sortedMonths) {
+                    val ms = m.toString()
+                    monthly.add(TimeSeriesPoint(ms, ms, monthCounts[m] ?: 0))
+                }
+            }
+        }
+
+        // 4. Hourly series (fill continuous hours if span <= 336 hours / 14 days, else active hours)
+        val hourly = mutableListOf<TimeSeriesPoint>()
+        if (hourBucketCounts.isNotEmpty()) {
+            val sortedHours = hourBucketCounts.keys.sorted()
+            val minH = sortedHours.first()
+            val maxH = sortedHours.last()
+            val keyFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:00", Locale.US)
+            val labelFmt = DateTimeFormatter.ofPattern("MM-dd HH:00", Locale.US)
+            if (ChronoUnit.HOURS.between(minH, maxH) <= 336) {
+                var cur = minH
+                while (!cur.isAfter(maxH)) {
+                    hourly.add(
+                        TimeSeriesPoint(
+                            key = cur.format(keyFmt),
+                            label = cur.format(labelFmt),
+                            count = hourBucketCounts[cur] ?: 0
+                        )
+                    )
+                    cur = cur.plusHours(1)
+                }
+            } else {
+                for (h in sortedHours) {
+                    hourly.add(
+                        TimeSeriesPoint(
+                            key = h.format(keyFmt),
+                            label = h.format(labelFmt),
+                            count = hourBucketCounts[h] ?: 0
+                        )
+                    )
+                }
+            }
+        }
+
+        return TimeSeriesData(
+            hourly = hourly,
+            daily = daily,
+            weekly = weekly,
+            monthly = monthly
         )
     }
 }

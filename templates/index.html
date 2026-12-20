@@ -879,6 +879,64 @@
             padding: 3px 10px;
             font-size: 0.83em;
         }
+        .rate-chart-header {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 8px;
+        }
+        .rate-unit-pills {
+            display: inline-flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+        .rate-unit-btn {
+            background: white;
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 4px 12px;
+            font-size: 0.82em;
+            font-weight: 600;
+            color: var(--text-color, #333);
+            cursor: pointer;
+            transition: background 0.15s, color 0.15s, border-color 0.15s;
+        }
+        .rate-unit-btn:hover {
+            border-color: var(--primary-color, #075e54);
+        }
+        .rate-unit-btn.active {
+            background: var(--primary-color, #075e54);
+            color: white;
+            border-color: var(--primary-color, #075e54);
+        }
+        .rate-chart-summary {
+            font-size: 0.85em;
+            color: var(--text-muted, #666);
+            margin-bottom: 6px;
+        }
+        .rate-selected-banner {
+            font-size: 0.85em;
+            font-weight: 600;
+            color: var(--primary-color, #075e54);
+            background: #e8f5e9;
+            border: 1px solid #c8e6c9;
+            border-radius: 8px;
+            padding: 5px 10px;
+            margin-bottom: 8px;
+        }
+        .rate-chart-svg-wrap {
+            width: 100%;
+            overflow-x: auto;
+        }
+        .rate-chart-svg {
+            width: 100%;
+            min-width: 320px;
+            height: auto;
+            display: block;
+            user-select: none;
+        }
     </style>
 </head>
 <body>
@@ -1111,6 +1169,7 @@
                 <!-- Participant Stats Tab -->
                 <div class="tab-content" id="tab-stats">
                     <div id="stats-breakdown-overview" class="stats-breakdown-overview"></div>
+                    <div id="analytics-rate-chart-box" class="analytics-card hidden"></div>
                     <div id="analytics-timeline-box" class="analytics-card hidden"></div>
                     <div id="analytics-top-box" class="analytics-card hidden"></div>
                     <div id="stats-breakdown-list" class="stats-breakdown-list">
@@ -1165,7 +1224,15 @@
         let baseMessageCounts = {};
         let baseMessagePercentages = {};
         let currentParticipantStats = [];
-        let currentAnalytics = { total_words: 0, total_links: 0, activity_timeline: {}, top_words: [], top_emojis: [] };
+        let currentAnalytics = {
+            total_words: 0,
+            total_links: 0,
+            activity_timeline: {},
+            time_series: { hourly: [], daily: [], weekly: [], monthly: [] },
+            top_words: [],
+            top_emojis: []
+        };
+        let selectedRateUnit = 'daily';
         let currentAudioFiles = [];
         let currentTranscriptions = [];
         let libraryEnabled = true;
@@ -1329,6 +1396,7 @@
                     total_words: data.total_words || 0,
                     total_links: data.total_links || 0,
                     activity_timeline: data.activity_timeline || {},
+                    time_series: data.time_series || { hourly: [], daily: [], weekly: [], monthly: [] },
                     top_words: data.top_words || [],
                     top_emojis: data.top_emojis || []
                 };
@@ -1834,6 +1902,7 @@
                     total_words: data.total_words || 0,
                     total_links: data.total_links || 0,
                     activity_timeline: data.activity_timeline || {},
+                    time_series: data.time_series || { hourly: [], daily: [], weekly: [], monthly: [] },
                     top_words: data.top_words || [],
                     top_emojis: data.top_emojis || []
                 };
@@ -1901,8 +1970,193 @@
             document.getElementById('progress-text').textContent = text;
         }
 
+        function renderRateChart() {
+            const box = document.getElementById('analytics-rate-chart-box');
+            if (!box) return;
+            const ts = currentAnalytics.time_series || {};
+            const unitMeta = {
+                hourly: { label: 'Hour', rate: 'msgs/hour' },
+                daily: { label: 'Day', rate: 'msgs/day' },
+                weekly: { label: 'Week', rate: 'msgs/week' },
+                monthly: { label: 'Month', rate: 'msgs/month' }
+            };
+            const activeUnit = unitMeta[selectedRateUnit] ? selectedRateUnit : 'daily';
+            const points = Array.isArray(ts[activeUnit]) ? ts[activeUnit] : [];
+            const hasAny = ['hourly', 'daily', 'weekly', 'monthly'].some(u => Array.isArray(ts[u]) && ts[u].length > 0);
+            if (!hasAny) {
+                box.classList.add('hidden');
+                box.innerHTML = '';
+                return;
+            }
+            box.classList.remove('hidden');
+
+            const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const buttonsHtml = Object.keys(unitMeta).map(u => {
+                const activeCls = u === activeUnit ? ' active' : '';
+                return `<button type="button" class="rate-unit-btn${activeCls}" data-unit="${u}">${unitMeta[u].label}</button>`;
+            }).join('');
+
+            if (points.length === 0) {
+                box.innerHTML = `
+                    <div class="rate-chart-header">
+                        <strong>Messages per Unit Time (${esc(unitMeta[activeUnit].rate)})</strong>
+                        <div class="rate-unit-pills">${buttonsHtml}</div>
+                    </div>
+                    <div class="rate-chart-summary">No timestamped messages available for this granularity.</div>
+                `;
+                box.querySelectorAll('.rate-unit-btn').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        selectedRateUnit = btn.dataset.unit;
+                        renderRateChart();
+                    });
+                });
+                return;
+            }
+
+            const counts = points.map(p => p.count || 0);
+            const total = counts.reduce((a, b) => a + b, 0);
+            const avg = (total / points.length).toFixed(1);
+            const maxCount = Math.max(...counts);
+            const minCount = Math.min(...counts);
+            let peakIdx = counts.indexOf(maxCount);
+            if (peakIdx < 0) peakIdx = 0;
+
+            const svgW = 760;
+            const svgH = 250;
+            const padL = 56;
+            const padR = 20;
+            const padT = 20;
+            const padB = 38;
+            const plotW = svgW - padL - padR;
+            const plotH = svgH - padT - padB;
+            const yMax = Math.max(1, maxCount);
+
+            const coords = points.map((pt, i) => {
+                const x = points.length === 1 ? padL + plotW / 2 : padL + (i / (points.length - 1)) * plotW;
+                const y = padT + plotH - ((pt.count || 0) / yMax) * plotH;
+                return { x, y, pt, i };
+            });
+
+            // Gridlines & Y labels (4 steps)
+            let gridHtml = '';
+            for (let step = 0; step <= 4; step++) {
+                const val = Math.round((yMax * step) / 4);
+                const y = padT + plotH - (step / 4) * plotH;
+                gridHtml += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${svgW - padR}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-width="1" />`;
+                gridHtml += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#6b7280">${val}</text>`;
+            }
+            gridHtml += `<text x="14" y="${(padT + plotH / 2).toFixed(1)}" transform="rotate(-90 14 ${(padT + plotH / 2).toFixed(1)})" text-anchor="middle" font-size="11" font-weight="600" fill="#075e54">${esc(unitMeta[activeUnit].rate)}</text>`;
+
+            // X labels (up to 6 evenly spaced)
+            let xLabelsHtml = '';
+            const labelIndices = [];
+            if (coords.length === 1) {
+                labelIndices.push(0);
+            } else {
+                const targetTicks = Math.min(6, coords.length);
+                for (let t = 0; t < targetTicks; t++) {
+                    const idx = Math.round((t / (targetTicks - 1)) * (coords.length - 1));
+                    if (!labelIndices.includes(idx)) labelIndices.push(idx);
+                }
+            }
+            labelIndices.forEach((idx, pos) => {
+                const c = coords[idx];
+                const anchor = pos === 0 ? 'start' : (pos === labelIndices.length - 1 ? 'end' : 'middle');
+                const lbl = c.pt.label || c.pt.key || '';
+                xLabelsHtml += `<text x="${c.x.toFixed(1)}" y="${svgH - 12}" text-anchor="${anchor}" font-size="11" fill="#6b7280">${esc(lbl)}</text>`;
+            });
+
+            const linePts = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+            const areaPts = `${coords[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} ${linePts} ${coords[coords.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)}`;
+            const showDots = coords.length <= 45;
+            const dotsHtml = coords.map(c => {
+                const r = showDots ? (c.i === peakIdx ? 5 : 3.2) : (c.i === peakIdx ? 4.5 : 0);
+                const visibleDot = r > 0 ? `<circle class="rate-pt-dot" data-idx="${c.i}" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${r}" fill="${c.i === peakIdx ? '#128c7e' : '#075e54'}" stroke="#ffffff" stroke-width="1.5" />` : '';
+                const hitTarget = `<circle class="rate-pt-hit" data-idx="${c.i}" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="10" fill="transparent" style="cursor:pointer;" />`;
+                return visibleDot + hitTarget;
+            }).join('');
+
+            const initialPt = points[peakIdx];
+            const rateLabel = unitMeta[activeUnit].rate;
+
+            box.innerHTML = `
+                <div class="rate-chart-header">
+                    <strong>Messages per Unit Time (${esc(rateLabel)})</strong>
+                    <div class="rate-unit-pills">${buttonsHtml}</div>
+                </div>
+                <div class="rate-chart-summary">
+                    ${points.length} ${activeUnit === 'hourly' ? 'hours' : activeUnit === 'daily' ? 'days' : activeUnit === 'weekly' ? 'weeks' : 'months'} • Avg: <strong>${avg}</strong> ${esc(rateLabel)} • Peak: <strong>${maxCount}</strong> (${esc(initialPt.label || initialPt.key)}) • Min: <strong>${minCount}</strong>
+                </div>
+                <div id="rate-selected-banner" class="rate-selected-banner">
+                    Peak: ${esc(initialPt.label || initialPt.key)} — ${initialPt.count} ${esc(rateLabel)} (hover or click chart to inspect)
+                </div>
+                <div class="rate-chart-svg-wrap">
+                    <svg class="rate-chart-svg" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="xMidYMid meet">
+                        <defs>
+                            <linearGradient id="rateAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="#25d366" stop-opacity="0.35" />
+                                <stop offset="100%" stop-color="#25d366" stop-opacity="0.03" />
+                            </linearGradient>
+                        </defs>
+                        ${gridHtml}
+                        <polygon points="${areaPts}" fill="url(#rateAreaGrad)" />
+                        <polyline points="${linePts}" fill="none" stroke="#075e54" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
+                        <line id="rate-hover-line" x1="${coords[peakIdx].x.toFixed(1)}" y1="${padT}" x2="${coords[peakIdx].x.toFixed(1)}" y2="${padT + plotH}" stroke="#128c7e" stroke-width="1.2" stroke-dasharray="4 3" />
+                        <circle id="rate-hover-dot" cx="${coords[peakIdx].x.toFixed(1)}" cy="${coords[peakIdx].y.toFixed(1)}" r="5.5" fill="#25d366" stroke="#075e54" stroke-width="2" />
+                        ${dotsHtml}
+                        ${xLabelsHtml}
+                    </svg>
+                </div>
+            `;
+
+            box.querySelectorAll('.rate-unit-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    selectedRateUnit = btn.dataset.unit;
+                    renderRateChart();
+                });
+            });
+
+            const banner = box.querySelector('#rate-selected-banner');
+            const hoverLine = box.querySelector('#rate-hover-line');
+            const hoverDot = box.querySelector('#rate-hover-dot');
+            const svgEl = box.querySelector('.rate-chart-svg');
+
+            function selectIndex(idx) {
+                const c = coords[idx];
+                if (!c) return;
+                hoverLine.setAttribute('x1', c.x.toFixed(1));
+                hoverLine.setAttribute('x2', c.x.toFixed(1));
+                hoverDot.setAttribute('cx', c.x.toFixed(1));
+                hoverDot.setAttribute('cy', c.y.toFixed(1));
+                banner.textContent = `${c.pt.label || c.pt.key} — ${c.pt.count} ${rateLabel}`;
+            }
+
+            box.querySelectorAll('.rate-pt-hit').forEach(el => {
+                const idx = parseInt(el.dataset.idx, 10);
+                el.addEventListener('mouseenter', () => selectIndex(idx));
+                el.addEventListener('click', () => selectIndex(idx));
+            });
+
+            svgEl.addEventListener('mousemove', e => {
+                const rect = svgEl.getBoundingClientRect();
+                if (!rect.width) return;
+                const svgX = ((e.clientX - rect.left) / rect.width) * svgW;
+                let nearestIdx = 0;
+                let bestDist = Infinity;
+                for (let i = 0; i < coords.length; i++) {
+                    const d = Math.abs(coords[i].x - svgX);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        nearestIdx = i;
+                    }
+                }
+                selectIndex(nearestIdx);
+            });
+        }
+
         function renderParticipantStats() {
             const overviewEl = document.getElementById('stats-breakdown-overview');
+            const rateEl = document.getElementById('analytics-rate-chart-box');
             const timelineEl = document.getElementById('analytics-timeline-box');
             const topEl = document.getElementById('analytics-top-box');
             const listEl = document.getElementById('stats-breakdown-list');
@@ -1912,6 +2166,7 @@
 
             if (stats.length === 0) {
                 overviewEl.textContent = 'No participant statistics available.';
+                if (rateEl) rateEl.classList.add('hidden');
                 timelineEl.classList.add('hidden');
                 topEl.classList.add('hidden');
                 listEl.innerHTML = '<div class="empty-state"><p>No participant statistics available.</p></div>';
@@ -1921,6 +2176,7 @@
             const activeDays = tl.active_days_count || 0;
             const avgDayText = activeDays > 0 ? ` • ${activeDays} active days (${(totalMsgs / activeDays).toFixed(1)}/day)` : '';
             overviewEl.textContent = `${totalMsgs} messages • ${currentAnalytics.total_words || 0} words • ${currentAnalytics.total_links || 0} links${avgDayText}`;
+            renderRateChart();
 
             // Render Activity Timeline
             if ((tl.days_of_week && tl.days_of_week.length > 0) || (tl.hours_of_day && tl.hours_of_day.length > 0)) {

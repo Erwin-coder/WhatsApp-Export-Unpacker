@@ -43,6 +43,7 @@ import com.erwincoder.whatsappunpacker.model.DateFilterMode
 import com.erwincoder.whatsappunpacker.model.GeneratedFile
 import com.erwincoder.whatsappunpacker.model.ParticipantStat
 import com.erwincoder.whatsappunpacker.model.ProcessingOptions
+import com.erwincoder.whatsappunpacker.model.TimeBucketUnit
 import com.erwincoder.whatsappunpacker.model.TranscriptionEntry
 import com.erwincoder.whatsappunpacker.processor.ChatDateUtils
 import com.erwincoder.whatsappunpacker.processor.ChatParser
@@ -81,6 +82,8 @@ class UnpackFragment : Fragment() {
     private var currentExport: ChatExport? = null
     private var currentRootForWebView: File? = null
     private var currentTranscriptions: List<TranscriptionEntry> = emptyList()
+    private var currentAnalytics: ChatAnalytics = ChatAnalytics()
+    private var selectedRateUnit: TimeBucketUnit = TimeBucketUnit.DAY
     private var pendingSaveFile: GeneratedFile? = null
     private var pendingIncomingUri: Uri? = null
 
@@ -334,6 +337,27 @@ class UnpackFragment : Fragment() {
         binding.btnDaysClear.setOnClickListener {
             for (i in 0 until binding.chipGroupDays.childCount) {
                 (binding.chipGroupDays.getChildAt(i) as? Chip)?.isChecked = false
+            }
+        }
+
+        binding.chipGroupRateUnit.setOnCheckedStateChangeListener { _, checkedIds ->
+            val checkedId = checkedIds.firstOrNull()
+            selectedRateUnit = when (checkedId) {
+                R.id.chip_unit_hour -> TimeBucketUnit.HOUR
+                R.id.chip_unit_week -> TimeBucketUnit.WEEK
+                R.id.chip_unit_month -> TimeBucketUnit.MONTH
+                else -> TimeBucketUnit.DAY
+            }
+            updateRateChart()
+        }
+
+        binding.chartMessageRate.onPointSelected = { pt ->
+            if (_binding != null) {
+                binding.tvRateSelectedPoint.text = if (pt != null) {
+                    "${pt.key} • ${pt.count} ${selectedRateUnit.rateUnit}"
+                } else {
+                    "Tap or drag on the graph to inspect a date/time"
+                }
             }
         }
     }
@@ -763,6 +787,7 @@ class UnpackFragment : Fragment() {
     }
 
     private fun renderAnalyticsTab(analytics: ChatAnalytics) {
+        currentAnalytics = analytics
         val participantStats = analytics.participantStats
         val totalMsgs = analytics.totalMessages.takeIf { it > 0 } ?: participantStats.sumOf { it.messageCount }
         val timeline = analytics.activityTimeline
@@ -774,6 +799,8 @@ class UnpackFragment : Fragment() {
                 append(String.format(Locale.US, " • %d active days (%.1f/day)", timeline.activeDaysCount, avgPerDay))
             }
         }
+
+        updateRateChart()
 
         // Activity Timeline
         if (timeline.daysOfWeek.isNotEmpty() || timeline.hoursOfDay.isNotEmpty()) {
@@ -882,6 +909,30 @@ class UnpackFragment : Fragment() {
         }
 
         participantStatsAdapter.submitList(participantStats)
+    }
+
+    private fun updateRateChart() {
+        if (_binding == null) return
+        val series = currentAnalytics.timeSeries.forUnit(selectedRateUnit)
+        if (series.isEmpty()) {
+            binding.cardRateChart.visibility = View.GONE
+            return
+        }
+        binding.cardRateChart.visibility = View.VISIBLE
+        val avg = series.map { it.count }.average()
+        val peak = series.maxByOrNull { it.count }
+        val min = series.minByOrNull { it.count }
+        binding.tvRateChartSummary.text = String.format(
+            Locale.US,
+            "Avg: %.1f %s • Peak: %d (%s) • Min: %d • %d bucket(s)",
+            avg,
+            selectedRateUnit.rateUnit,
+            peak?.count ?: 0,
+            peak?.key ?: "-",
+            min?.count ?: 0,
+            series.size
+        )
+        binding.chartMessageRate.setData(series, selectedRateUnit.rateUnit)
     }
 
     private fun showResultTab(index: Int) {

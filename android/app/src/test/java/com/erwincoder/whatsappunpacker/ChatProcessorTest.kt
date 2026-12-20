@@ -283,4 +283,43 @@ class ChatProcessorTest {
         assertTrue(csvText.contains("https://example.com/docs"))
         assertTrue(csvText.contains("IMG-20250104-WA0001.jpg"))
     }
+
+    @Test
+    fun timeSeries_computesHourlyDailyWeeklyMonthlyWithGapFilling() {
+        val sample = """
+            01/01/2025, 10:00 - Alice: Day 1 msg 1
+            01/01/2025, 10:15 - Bob: Day 1 msg 2
+            03/01/2025, 14:00 - Alice: Day 3 msg 1
+            01/02/2025, 09:00 - Bob: Feb msg 1
+        """.trimIndent()
+
+        val export = ChatParser.parseChatText(sample)
+        val ts = ChatParser.getChatStatistics(export).analytics.timeSeries
+
+        // Daily from 2025-01-01 to 2025-02-01 = 32 calendar days (including 0-msg gap days)
+        assertEquals(32, ts.daily.size)
+        assertEquals("2025-01-01", ts.daily.first().key)
+        assertEquals(2, ts.daily.first().count)
+        assertEquals("2025-01-02", ts.daily[1].key)
+        assertEquals(0, ts.daily[1].count) // gap day filled with 0
+        assertEquals("2025-01-03", ts.daily[2].key)
+        assertEquals(1, ts.daily[2].count)
+        assertEquals("2025-02-01", ts.daily.last().key)
+        assertEquals(1, ts.daily.last().count)
+
+        // Monthly: 2025-01 (3 msgs), 2025-02 (1 msg)
+        assertEquals(2, ts.monthly.size)
+        assertEquals("2025-01", ts.monthly[0].key)
+        assertEquals(3, ts.monthly[0].count)
+        assertEquals("2025-02", ts.monthly[1].key)
+        assertEquals(1, ts.monthly[1].count)
+
+        // Weekly: Dec 30 2024 Monday week has 3 msgs; Jan 27 2025 Monday week has 1 msg
+        assertEquals(5, ts.weekly.size)
+        assertEquals(3, ts.weekly.first().count)
+        assertEquals(1, ts.weekly.last().count)
+
+        // Hourly: 2025-01-01 10:00 has 2 msgs
+        assertTrue(ts.hourly.any { it.key == "2025-01-01 10:00" && it.count == 2 })
+    }
 }

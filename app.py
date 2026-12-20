@@ -303,6 +303,7 @@ def process():
             'total_words': stats['total_words'],
             'total_links': stats['total_links'],
             'activity_timeline': stats['activity_timeline'],
+            'time_series': stats['time_series'],
             'top_words': stats['top_words'],
             'top_emojis': stats['top_emojis'],
         })
@@ -481,6 +482,7 @@ def api_library_open(slug):
         'total_words': 0,
         'total_links': 0,
         'activity_timeline': {},
+        'time_series': {'hourly': [], 'daily': [], 'weekly': [], 'monthly': []},
         'top_words': [],
         'top_emojis': [],
     }
@@ -491,6 +493,7 @@ def api_library_open(slug):
             analytics_extra['total_words'] = pdata.get('total_words', 0)
             analytics_extra['total_links'] = pdata.get('total_links', 0)
             analytics_extra['activity_timeline'] = pdata.get('activity_timeline', {})
+            analytics_extra['time_series'] = pdata.get('time_series', analytics_extra['time_series'])
             analytics_extra['top_words'] = pdata.get('top_words', [])
             analytics_extra['top_emojis'] = pdata.get('top_emojis', [])
             if pdata.get('participant_stats'):
@@ -521,6 +524,7 @@ def api_library_open(slug):
         'total_words': analytics_extra['total_words'],
         'total_links': analytics_extra['total_links'],
         'activity_timeline': analytics_extra['activity_timeline'],
+        'time_series': analytics_extra['time_series'],
         'top_words': analytics_extra['top_words'],
         'top_emojis': analytics_extra['top_emojis'],
     })

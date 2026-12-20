@@ -16,7 +16,7 @@ import subprocess
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -404,6 +404,7 @@ def compute_chat_analytics(export: ChatExport) -> dict:
     dow_counts = [0] * 7
     hour_counts = [0] * 24
     date_counts: dict[date, int] = {}
+    hour_bucket_counts: dict[datetime, int] = {}
     global_words: Counter[str] = Counter()
     global_emojis: Counter[str] = Counter()
     total_words = 0
@@ -450,6 +451,8 @@ def compute_chat_analytics(export: ChatExport) -> dict:
             hour_counts[dt.hour] += 1
             d = dt.date()
             date_counts[d] = date_counts.get(d, 0) + 1
+            hb = dt.replace(minute=0, second=0, microsecond=0)
+            hour_bucket_counts[hb] = hour_bucket_counts.get(hb, 0) + 1
 
         if msg.is_attachment:
             if msg.attachment_type == "voice":
@@ -561,14 +564,116 @@ def compute_chat_analytics(export: ChatExport) -> dict:
         "busiest_date_count": busiest_date_pair[1] if busiest_date_pair else 0,
     }
 
+    time_series = _build_time_series(date_counts, hour_bucket_counts)
+
     return {
         "total_messages": total_messages,
         "total_words": total_words,
         "total_links": total_links,
         "participant_stats": participant_stats,
         "activity_timeline": activity_timeline,
+        "time_series": time_series,
         "top_words": [{"word": w, "count": c} for w, c in global_words.most_common(10)],
         "top_emojis": [{"emoji": e, "count": c} for e, c in global_emojis.most_common(10)],
+    }
+
+
+def _build_time_series(
+    date_counts: dict[date, int],
+    hour_bucket_counts: dict[datetime, int],
+) -> dict:
+    """Build hourly, daily, weekly, and monthly message rate series."""
+    if not date_counts:
+        return {"hourly": [], "daily": [], "weekly": [], "monthly": []}
+
+    sorted_dates = sorted(date_counts.keys())
+    min_d, max_d = sorted_dates[0], sorted_dates[-1]
+
+    # 1. Daily (fill gap days up to 730 days)
+    daily = []
+    if (max_d - min_d).days <= 730:
+        cur = min_d
+        while cur <= max_d:
+            ds = cur.isoformat()
+            daily.append({"key": ds, "label": ds, "count": date_counts.get(cur, 0)})
+            cur += timedelta(days=1)
+    else:
+        for d in sorted_dates:
+            ds = d.isoformat()
+            daily.append({"key": ds, "label": ds, "count": date_counts[d]})
+
+    # 2. Weekly (Monday-aligned, fill gap weeks up to 260 weeks)
+    week_counts: dict[date, int] = {}
+    for d, cnt in date_counts.items():
+        wk = d - timedelta(days=d.weekday())
+        week_counts[wk] = week_counts.get(wk, 0) + cnt
+    sorted_weeks = sorted(week_counts.keys())
+    weekly = []
+    if sorted_weeks:
+        min_w, max_w = sorted_weeks[0], sorted_weeks[-1]
+        if ((max_w - min_w).days // 7) <= 260:
+            cur = min_w
+            while cur <= max_w:
+                ws = cur.isoformat()
+                weekly.append({"key": ws, "label": ws, "count": week_counts.get(cur, 0)})
+                cur += timedelta(days=7)
+        else:
+            for w in sorted_weeks:
+                ws = w.isoformat()
+                weekly.append({"key": ws, "label": ws, "count": week_counts[w]})
+
+    # 3. Monthly (fill gap months up to 240 months)
+    month_counts: dict[tuple[int, int], int] = {}
+    for d, cnt in date_counts.items():
+        ym = (d.year, d.month)
+        month_counts[ym] = month_counts.get(ym, 0) + cnt
+    sorted_months = sorted(month_counts.keys())
+    monthly = []
+    if sorted_months:
+        min_y, min_m = sorted_months[0]
+        max_y, max_m = sorted_months[-1]
+        span_months = (max_y - min_y) * 12 + (max_m - min_m)
+        if span_months <= 240:
+            cy, cm = min_y, min_m
+            while (cy, cm) <= (max_y, max_m):
+                ms = f"{cy:04d}-{cm:02d}"
+                monthly.append({"key": ms, "label": ms, "count": month_counts.get((cy, cm), 0)})
+                cm += 1
+                if cm > 12:
+                    cm = 1
+                    cy += 1
+        else:
+            for cy, cm in sorted_months:
+                ms = f"{cy:04d}-{cm:02d}"
+                monthly.append({"key": ms, "label": ms, "count": month_counts[(cy, cm)]})
+
+    # 4. Hourly (fill gap hours if <= 336 hours / 14 days, else active hours)
+    hourly = []
+    if hour_bucket_counts:
+        sorted_hours = sorted(hour_bucket_counts.keys())
+        min_h, max_h = sorted_hours[0], sorted_hours[-1]
+        if int((max_h - min_h).total_seconds() // 3600) <= 336:
+            cur = min_h
+            while cur <= max_h:
+                hourly.append({
+                    "key": cur.strftime("%Y-%m-%d %H:00"),
+                    "label": cur.strftime("%m-%d %H:00"),
+                    "count": hour_bucket_counts.get(cur, 0),
+                })
+                cur += timedelta(hours=1)
+        else:
+            for h in sorted_hours:
+                hourly.append({
+                    "key": h.strftime("%Y-%m-%d %H:00"),
+                    "label": h.strftime("%m-%d %H:00"),
+                    "count": hour_bucket_counts[h],
+                })
+
+    return {
+        "hourly": hourly,
+        "daily": daily,
+        "weekly": weekly,
+        "monthly": monthly,
     }
 
 
@@ -591,6 +696,7 @@ def get_chat_statistics(export: ChatExport) -> dict:
         "message_percentages": {},
         "participant_stats": analytics["participant_stats"],
         "activity_timeline": analytics["activity_timeline"],
+        "time_series": analytics["time_series"],
         "top_words": analytics["top_words"],
         "top_emojis": analytics["top_emojis"],
     }
@@ -772,6 +878,7 @@ def generate_participants_json(export: ChatExport, output_path: Path) -> None:
         "top_words": stats["top_words"],
         "top_emojis": stats["top_emojis"],
         "activity_timeline": stats["activity_timeline"],
+        "time_series": stats["time_series"],
         "date_range": {
             "first": stats["first_message"],
             "last": stats["last_message"],

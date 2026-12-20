@@ -80,12 +80,40 @@ data class ParticipantStat(
     val topEmojis: List<EmojiCount> = emptyList()
 )
 
+enum class TimeBucketUnit(val title: String, val rateUnit: String) {
+    HOUR("Hour", "msgs/hour"),
+    DAY("Day", "msgs/day"),
+    WEEK("Week", "msgs/week"),
+    MONTH("Month", "msgs/month")
+}
+
+data class TimeSeriesPoint(
+    val key: String,
+    val label: String,
+    val count: Int
+)
+
+data class TimeSeriesData(
+    val hourly: List<TimeSeriesPoint> = emptyList(),
+    val daily: List<TimeSeriesPoint> = emptyList(),
+    val weekly: List<TimeSeriesPoint> = emptyList(),
+    val monthly: List<TimeSeriesPoint> = emptyList()
+) {
+    fun forUnit(unit: TimeBucketUnit): List<TimeSeriesPoint> = when (unit) {
+        TimeBucketUnit.HOUR -> hourly
+        TimeBucketUnit.DAY -> daily
+        TimeBucketUnit.WEEK -> weekly
+        TimeBucketUnit.MONTH -> monthly
+    }
+}
+
 data class ChatAnalytics(
     val totalMessages: Int = 0,
     val totalWords: Int = 0,
     val totalLinks: Int = 0,
     val participantStats: List<ParticipantStat> = emptyList(),
     val activityTimeline: ActivityTimeline = ActivityTimeline(),
+    val timeSeries: TimeSeriesData = TimeSeriesData(),
     val topWords: List<WordCount> = emptyList(),
     val topEmojis: List<EmojiCount> = emptyList()
 )

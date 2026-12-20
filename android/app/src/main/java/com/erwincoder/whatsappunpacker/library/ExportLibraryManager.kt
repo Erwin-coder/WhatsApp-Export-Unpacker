@@ -12,6 +12,8 @@ import com.erwincoder.whatsappunpacker.model.HourOfDayStat
 import com.erwincoder.whatsappunpacker.model.LibraryEntry
 import com.erwincoder.whatsappunpacker.model.ParticipantStat
 import com.erwincoder.whatsappunpacker.model.ProcessingOptions
+import com.erwincoder.whatsappunpacker.model.TimeSeriesData
+import com.erwincoder.whatsappunpacker.model.TimeSeriesPoint
 import com.erwincoder.whatsappunpacker.model.TranscriptionEntry
 import com.erwincoder.whatsappunpacker.model.WordCount
 import org.json.JSONArray
@@ -366,12 +368,36 @@ class ExportLibraryManager(context: Context) {
                 ActivityTimeline()
             }
 
+            val tsObj = root.optJSONObject("time_series")
+            val timeSeries = if (tsObj != null) {
+                fun parseSeries(arr: JSONArray?): List<TimeSeriesPoint> {
+                    if (arr == null) return emptyList()
+                    return (0 until arr.length()).mapNotNull { i ->
+                        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                        TimeSeriesPoint(
+                            key = o.optString("key"),
+                            label = o.optString("label"),
+                            count = o.optInt("count", 0)
+                        )
+                    }
+                }
+                TimeSeriesData(
+                    hourly = parseSeries(tsObj.optJSONArray("hourly")),
+                    daily = parseSeries(tsObj.optJSONArray("daily")),
+                    weekly = parseSeries(tsObj.optJSONArray("weekly")),
+                    monthly = parseSeries(tsObj.optJSONArray("monthly"))
+                )
+            } else {
+                TimeSeriesData()
+            }
+
             ChatAnalytics(
                 totalMessages = totalMessages,
                 totalWords = totalWords,
                 totalLinks = totalLinks,
                 participantStats = participantStats,
                 activityTimeline = timeline,
+                timeSeries = timeSeries,
                 topWords = parseWords(root.optJSONArray("top_words")),
                 topEmojis = parseEmojis(root.optJSONArray("top_emojis"))
             )
